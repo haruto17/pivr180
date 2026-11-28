@@ -2,6 +2,7 @@ package io.github.haruto17.pivr180.capture
 
 import io.github.haruto17.pivr180.connection.DeadlineScheduler
 import io.github.haruto17.pivr180.protocol.AppMessage
+import io.github.haruto17.pivr180.protocol.CameraSettings
 import io.github.haruto17.pivr180.protocol.CaptureSummary
 import io.github.haruto17.pivr180.protocol.Captures
 import io.github.haruto17.pivr180.protocol.DeleteCapture
@@ -9,10 +10,12 @@ import io.github.haruto17.pivr180.protocol.DeviceMessage
 import io.github.haruto17.pivr180.protocol.ErrorCode
 import io.github.haruto17.pivr180.protocol.ErrorMessage
 import io.github.haruto17.pivr180.protocol.GetMode
+import io.github.haruto17.pivr180.protocol.GetSettings
 import io.github.haruto17.pivr180.protocol.GetThumbnail
 import io.github.haruto17.pivr180.protocol.ListCaptures
 import io.github.haruto17.pivr180.protocol.Mode
 import io.github.haruto17.pivr180.protocol.Ok
+import io.github.haruto17.pivr180.protocol.SetSettings
 import io.github.haruto17.pivr180.protocol.Settings
 import io.github.haruto17.pivr180.protocol.Shutdown
 import io.github.haruto17.pivr180.protocol.Shutter
@@ -54,6 +57,13 @@ private sealed interface Request {
     data class Delete(
         val captureId: String,
     ) : Request
+
+    data object GetSettings : Request
+
+    data class SetSettings(
+        val settings: CameraSettings,
+        val previous: CameraSettings,
+    ) : Request
 }
 
 private data class ThumbnailKey(
@@ -75,7 +85,12 @@ class CaptureController<I>(
         RequestTracker<Request>(deadlines, requestTimeout) {
             // Not left as it was: the device may have switched and its late ok is dropped.
             if (it is Request.Preview) deviceSendsPreview = null
-            fail(it, "no answer within $requestTimeout")
+            // Not reverted to the last known settings: the device may have applied the new ones and its late answer is dropped.
+            if (it is Request.SetSettings) {
+                settingsUnconfirmed("no answer within $requestTimeout")
+            } else {
+                fail(it, "no answer within $requestTimeout")
+            }
             publish()
         }
     private var state = CaptureState<I>()
@@ -90,6 +105,10 @@ class CaptureController<I>(
     // Not access-ordered: reading a thumbnail to build the state is not a sign that it is still on screen.
     private val listThumbnails = LinkedHashMap<ThumbnailKey, Thumbnail<I>>()
     private val listThumbnailsInFlight = mutableSetOf<ThumbnailKey>()
+
+    private var deviceSettings: CameraSettings? = null
+    private var wantedSettings: CameraSettings? = null
+    private var settingsRequestPending = false
 
     fun start() {
         if (started || ended) return
@@ -107,7 +126,7 @@ class CaptureController<I>(
             is Mode -> receiveMode(message)
             is ErrorMessage -> rejected(message)
             is Welcome -> unexpected(message.id, "welcome")
-            is Settings -> unexpected(message.id, "settings")
+            is Settings -> receiveSettings(message)
             is Captures -> receiveCaptures(message)
         }
         publish()
@@ -182,6 +201,23 @@ class CaptureController<I>(
     fun dismissCaptureListNotice() {
         if (ended) return
         state = state.copy(captureList = state.captureList.copy(notice = null))
+        publish()
+    }
+
+    fun loadSettings() {
+        if (!started || ended || settingsRequestPending || state.settings is SettingsState.Loaded) return
+        settingsRequestPending = true
+        send(GetSettings(requests.issue(Request.GetSettings)))
+        state = state.copy(settings = SettingsState.Loading)
+        publish()
+    }
+
+    fun changeSettings(settings: CameraSettings) {
+        if (!started || ended) return
+        val loaded = state.settings as? SettingsState.Loaded ?: return
+        wantedSettings = settings
+        state = state.copy(settings = loaded.copy(settings = settings, result = null))
+        reconcileSettings()
         publish()
     }
 
@@ -316,6 +352,54 @@ class CaptureController<I>(
         }
     }
 
+    private fun receiveSettings(message: Settings) {
+        when (val request = requests.complete(message.id)) {
+            null -> Unit
+            Request.GetSettings -> settingsLoaded(message.settings)
+            is Request.SetSettings -> settingsSaved(request.settings, message.settings)
+            else -> fail(request, "unexpected settings")
+        }
+    }
+
+    private fun settingsLoaded(settings: CameraSettings) {
+        settingsRequestPending = false
+        deviceSettings = settings
+        wantedSettings = settings
+        state = state.copy(settings = SettingsState.Loaded(settings))
+    }
+
+    private fun settingsSaved(
+        sent: CameraSettings,
+        applied: CameraSettings,
+    ) {
+        settingsRequestPending = false
+        deviceSettings = applied
+        if (wantedSettings == sent) wantedSettings = applied
+        val loaded = state.settings as? SettingsState.Loaded ?: return
+        state = state.copy(settings = loaded.copy(settings = wantedSettings ?: applied, result = SaveResult.Saved))
+        reconcileSettings()
+    }
+
+    private fun settingsUnconfirmed(detail: String) {
+        settingsRequestPending = false
+        deviceSettings = null
+        wantedSettings = null
+        state = state.copy(settings = SettingsState.Unavailable(UnavailableReason.SAVE_UNCONFIRMED, detail))
+    }
+
+    private fun reconcileSettings() {
+        val loaded = state.settings as? SettingsState.Loaded ?: return
+        val wanted = wantedSettings
+        val device = deviceSettings
+        if (settingsRequestPending || wanted == null || device == null || wanted == device) {
+            state = state.copy(settings = loaded.copy(saving = settingsRequestPending))
+            return
+        }
+        settingsRequestPending = true
+        send(SetSettings(requests.issue(Request.SetSettings(wanted, device)), wanted))
+        state = state.copy(settings = loaded.copy(saving = true, result = null))
+    }
+
     private fun setThumbnail(
         request: Request.Thumbnail,
         thumbnail: Thumbnail<I>,
@@ -378,6 +462,10 @@ class CaptureController<I>(
             Request.GetMode, is Request.Thumbnail, Request.ListCaptures, is Request.ListThumbnail -> {
                 fail(request, "unexpected ok")
             }
+
+            Request.GetSettings, is Request.SetSettings -> {
+                fail(request, "unexpected ok")
+            }
         }
     }
 
@@ -434,6 +522,18 @@ class CaptureController<I>(
                                 notice = CaptureListNotice(CaptureListNoticeKind.DELETE_FAILED, request.captureId, detail),
                             ),
                     )
+                }
+
+                Request.GetSettings -> {
+                    settingsRequestPending = false
+                    state.copy(settings = SettingsState.Unavailable(UnavailableReason.LOAD_FAILED, detail))
+                }
+
+                is Request.SetSettings -> {
+                    // Not retried with a newer value: a device that refuses one would likely refuse the next too.
+                    settingsRequestPending = false
+                    wantedSettings = request.previous
+                    state.copy(settings = SettingsState.Loaded(request.previous, result = SaveResult.Failed(detail)))
                 }
             }
     }
