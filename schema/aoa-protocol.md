@@ -2,7 +2,7 @@
 
 Pi（device）と Android アプリが AOA でやり取りするメッセージの形。方針は [ADR 0011](../docs/adr/0011-control-camera-from-android-app-over-aoa.md)。
 
-プロトコルのバージョンは **2**。
+プロトコルのバージョンは **3**。
 
 ## 接続
 
@@ -13,7 +13,7 @@ Pi は USB のホストとして、AOA の制御要求 52 で次の識別文字�
 | 0 | 製造元（manufacturer） | `pivr180` |
 | 1 | モデル（model） | `pivr180` |
 | 2 | 説明（description） | `pivr180 stereo camera` |
-| 3 | バージョン（version） | プロトコルのバージョン（`2`） |
+| 3 | バージョン（version） | プロトコルのバージョン（`3`） |
 | 4 | URI | `https://github.com/haruto17/pivr180` |
 | 5 | シリアル番号（serial） | 空 |
 
@@ -113,6 +113,10 @@ Pi と Android アプリのフレームの組み立てと分解のテストは�
 
 アプリが裏に回ったときなど、プレビューを表示しない間は `stop_preview` を送る。Pi はプレビューの JPEG を作るのをやめ、フレームを送らなくなる。`start_preview` で再開する。ハンドシェイクの直後は送る状態から始まる。停止はその接続の間だけ続き、つなぎ直すと送る状態に戻る。
 
+### 手動露出
+
+撮影設定の `exposure_mode` が `manual` のとき、Pi は左右のカメラの自動露出を止め、`exposure_time_us`（シャッター速度）と `analogue_gain`（ISO 100 がゲイン 1）を左右に同じ値で設定する。ホワイトバランスは、手動露出のときも左のカメラの結果を右へコピーする。`auto` のときも 2 つの値は保存され、`manual` に戻したときに使われる。`exposure_value`（露出補正）は `manual` のとき効かない。
+
 ### 状態
 
 Pi は `status` を要求なしで送る。ハンドシェイクの直後と、どれかの項目が変わったときに送る。`error_message` は `state` が `error` のときだけ持つ。
@@ -123,5 +127,6 @@ Pi は `status` を要求なしで送る。ハンドシェイクの直後と、�
 |---|---|
 | 1 | 最初のバージョン |
 | 2 | `stop_preview` と `start_preview` を足した |
+| 3 | 撮影設定に、手動露出の `exposure_mode`、`exposure_time_us`、`analogue_gain` を足した |
 
 メッセージや項目を足す・変えるときは、`aoa.schema.json` と例を直し、プロトコルのバージョンを上げる。どのメッセージも知らない項目を受け付けないので、古いアプリと新しい Pi が混ざると、ハンドシェイクで分かる。

@@ -137,6 +137,33 @@ VALID_VARIANTS = [
     pytest.param(
         APP, "set_settings", _set("auto", "settings", "white_balance"), id="awb_auto"
     ),
+    pytest.param(
+        APP, "set_settings", _set("auto", "settings", "exposure_mode"), id="auto_ae"
+    ),
+    pytest.param(
+        APP,
+        "set_settings",
+        _set(100, "settings", "exposure_time_us"),
+        id="min_exposure_time",
+    ),
+    pytest.param(
+        APP,
+        "set_settings",
+        _set(66_667, "settings", "exposure_time_us"),
+        id="max_exposure_time",
+    ),
+    pytest.param(
+        APP, "set_settings", _set(1, "settings", "analogue_gain"), id="min_gain"
+    ),
+    pytest.param(
+        APP, "set_settings", _set(16, "settings", "analogue_gain"), id="max_gain"
+    ),
+    pytest.param(
+        APP,
+        "set_settings",
+        _set(1.25, "settings", "analogue_gain"),
+        id="fractional_gain",
+    ),
     pytest.param(APP, "get_thumbnail", _set("right", "side"), id="thumbnail_right"),
     pytest.param(DEVICE, "status_idle", _set(0, "free_bytes"), id="no_free_space"),
     pytest.param(
@@ -195,6 +222,66 @@ INVALID_CASES = [
         APP, "set_settings", _delete("settings", "contrast"), id="missing_contrast"
     ),
     pytest.param(
+        APP,
+        "set_settings",
+        _delete("settings", "exposure_mode"),
+        id="missing_exposure_mode",
+    ),
+    pytest.param(
+        APP,
+        "set_settings",
+        _delete("settings", "exposure_time_us"),
+        id="missing_exposure_time",
+    ),
+    pytest.param(
+        APP,
+        "set_settings",
+        _delete("settings", "analogue_gain"),
+        id="missing_analogue_gain",
+    ),
+    pytest.param(
+        APP,
+        "set_settings",
+        _set("shutter_priority", "settings", "exposure_mode"),
+        id="unknown_exposure_mode",
+    ),
+    pytest.param(
+        APP,
+        "set_settings",
+        _set(99, "settings", "exposure_time_us"),
+        id="exposure_time_below_min",
+    ),
+    pytest.param(
+        APP,
+        "set_settings",
+        _set(66_668, "settings", "exposure_time_us"),
+        id="exposure_time_above_max",
+    ),
+    pytest.param(
+        APP,
+        "set_settings",
+        _set(4000.5, "settings", "exposure_time_us"),
+        id="fractional_exposure_time",
+    ),
+    pytest.param(
+        APP,
+        "set_settings",
+        _set(0.9, "settings", "analogue_gain"),
+        id="gain_below_min",
+    ),
+    pytest.param(
+        APP,
+        "set_settings",
+        _set(16.1, "settings", "analogue_gain"),
+        id="gain_above_max",
+    ),
+    pytest.param(
+        APP,
+        "set_settings",
+        _set(200, "settings", "analogue_gain"),
+        id="iso_instead_of_gain",
+    ),
+    pytest.param(
         APP, "set_settings", _set(-2.1, "settings", "exposure_value"), id="ev_below_min"
     ),
     pytest.param(
@@ -218,7 +305,7 @@ INVALID_CASES = [
     pytest.param(
         APP,
         "set_settings",
-        _set(8000, "settings", "exposure_time_us"),
+        _set(100, "settings", "iso"),
         id="extra_settings_property",
     ),
     pytest.param(APP, "set_mode", _set("video", "mode"), id="video_mode"),
