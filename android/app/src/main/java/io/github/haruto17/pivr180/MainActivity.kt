@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -47,6 +48,13 @@ class MainActivity : ComponentActivity() {
                         MainScreen { destination ->
                             when (destination) {
                                 Destination.CAPTURE -> {
+                                    DisposableEffect(Unit) {
+                                        viewModel.setPreviewShown(true)
+                                        onDispose {
+                                            // Not hidden across a configuration change: the new activity shows it again right away and would only restart it.
+                                            if (!isChangingConfigurations) viewModel.setPreviewShown(false)
+                                        }
+                                    }
                                     val preview by viewModel.preview.collectAsStateWithLifecycle()
                                     CaptureScreen(
                                         state = screen.state,
