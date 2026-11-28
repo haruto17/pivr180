@@ -9,12 +9,14 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.haruto17.pivr180.capture.AppScreen
 import io.github.haruto17.pivr180.capture.appScreen
 import io.github.haruto17.pivr180.connection.ConnectionViewModel
+import io.github.haruto17.pivr180.ui.CaptureListScreen
 import io.github.haruto17.pivr180.ui.CaptureScreen
 import io.github.haruto17.pivr180.ui.ConnectionScreen
 import io.github.haruto17.pivr180.ui.Destination
@@ -46,6 +48,13 @@ class MainActivity : ComponentActivity() {
                         MainScreen { destination ->
                             when (destination) {
                                 Destination.CAPTURE -> {
+                                    DisposableEffect(Unit) {
+                                        viewModel.setPreviewShown(true)
+                                        onDispose {
+                                            // Not hidden across a configuration change: the new activity shows it again right away and would only restart it.
+                                            if (!isChangingConfigurations) viewModel.setPreviewShown(false)
+                                        }
+                                    }
                                     val preview by viewModel.preview.collectAsStateWithLifecycle()
                                     CaptureScreen(
                                         state = screen.state,
@@ -61,6 +70,16 @@ class MainActivity : ComponentActivity() {
                                         state = screen.state.settings,
                                         onLoad = viewModel::loadSettings,
                                         onChange = viewModel::changeSettings,
+                                    )
+                                }
+
+                                Destination.CAPTURES -> {
+                                    CaptureListScreen(
+                                        state = screen.state.captureList,
+                                        onRefresh = viewModel::refreshCaptures,
+                                        onVisibleCapturesChanged = viewModel::showCaptures,
+                                        onDelete = viewModel::deleteCapture,
+                                        onDismissNotice = viewModel::dismissCaptureListNotice,
                                     )
                                 }
                             }

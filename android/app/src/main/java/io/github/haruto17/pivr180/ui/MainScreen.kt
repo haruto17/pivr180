@@ -23,6 +23,7 @@ enum class Destination(
 ) {
     CAPTURE(R.string.destination_capture),
     SETTINGS(R.string.destination_settings),
+    CAPTURES(R.string.destination_captures),
 }
 
 @Composable

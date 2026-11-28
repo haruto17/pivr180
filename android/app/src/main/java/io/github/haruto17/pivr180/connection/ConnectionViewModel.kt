@@ -63,6 +63,9 @@ class ConnectionViewModel(
     private var controller: CaptureController<ImageBitmap>? = null
     private var outgoing: Channel<AppMessage>? = null
 
+    private var previewStarted = false
+    private var previewShown = false
+
     @Volatile private var previewWanted = false
 
     private val mainDeadlines =
@@ -173,6 +176,22 @@ class ConnectionViewModel(
         controller?.dismissNotice()
     }
 
+    fun refreshCaptures() {
+        controller?.refreshCaptures()
+    }
+
+    fun showCaptures(captureIds: List<String>) {
+        controller?.showCaptures(captureIds)
+    }
+
+    fun deleteCapture(captureId: String) {
+        controller?.deleteCapture(captureId)
+    }
+
+    fun dismissCaptureListNotice() {
+        controller?.dismissCaptureListNotice()
+    }
+
     fun loadSettings() {
         controller?.loadSettings()
     }
@@ -182,6 +201,17 @@ class ConnectionViewModel(
     }
 
     fun setPreviewWanted(wanted: Boolean) {
+        previewStarted = wanted
+        updatePreviewWanted()
+    }
+
+    fun setPreviewShown(shown: Boolean) {
+        previewShown = shown
+        updatePreviewWanted()
+    }
+
+    private fun updatePreviewWanted() {
+        val wanted = previewStarted && previewShown
         previewWanted = wanted
         if (!wanted) mutablePreview.value = null
         controller?.setPreviewWanted(wanted)
