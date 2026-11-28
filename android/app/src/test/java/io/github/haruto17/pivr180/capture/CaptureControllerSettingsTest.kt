@@ -5,6 +5,7 @@ import io.github.haruto17.pivr180.protocol.CameraSettings
 import io.github.haruto17.pivr180.protocol.CaptureMode
 import io.github.haruto17.pivr180.protocol.ErrorCode
 import io.github.haruto17.pivr180.protocol.ErrorMessage
+import io.github.haruto17.pivr180.protocol.ExposureMode
 import io.github.haruto17.pivr180.protocol.GetSettings
 import io.github.haruto17.pivr180.protocol.Mode
 import io.github.haruto17.pivr180.protocol.Ok
@@ -16,10 +17,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-private val DEFAULTS = CameraSettings(0.0, WhiteBalance.AUTO, 1.0)
-private val BRIGHTER = CameraSettings(0.5, WhiteBalance.AUTO, 1.0)
-private val BRIGHTEST = CameraSettings(1.5, WhiteBalance.AUTO, 1.0)
-private val CLOUDY = CameraSettings(0.0, WhiteBalance.CLOUDY, 1.2)
+private val DEFAULTS = CameraSettings(0.0, WhiteBalance.AUTO, 1.0, ExposureMode.AUTO, 8000, 1.0)
+private val BRIGHTER = CameraSettings(0.5, WhiteBalance.AUTO, 1.0, ExposureMode.AUTO, 8000, 1.0)
+private val BRIGHTEST = CameraSettings(1.5, WhiteBalance.AUTO, 1.0, ExposureMode.AUTO, 8000, 1.0)
+private val CLOUDY = CameraSettings(0.0, WhiteBalance.CLOUDY, 1.2, ExposureMode.AUTO, 8000, 1.0)
 
 class CaptureControllerSettingsTest {
     private val deadlines = ManualDeadlineScheduler()

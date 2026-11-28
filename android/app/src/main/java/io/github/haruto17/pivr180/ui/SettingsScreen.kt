@@ -33,6 +33,7 @@ import io.github.haruto17.pivr180.capture.SaveResult
 import io.github.haruto17.pivr180.capture.SettingsState
 import io.github.haruto17.pivr180.capture.UnavailableReason
 import io.github.haruto17.pivr180.protocol.CameraSettings
+import io.github.haruto17.pivr180.protocol.ExposureMode
 import io.github.haruto17.pivr180.protocol.WhiteBalance
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -194,7 +195,7 @@ private fun SettingsScreenPreview() {
         SettingsScreen(
             state =
                 SettingsState.Loaded(
-                    CameraSettings(0.5, WhiteBalance.DAYLIGHT, 1.2),
+                    CameraSettings(0.5, WhiteBalance.DAYLIGHT, 1.2, ExposureMode.AUTO, 8000, 1.0),
                     result = SaveResult.Failed("cameras_not_ready: cameras are not ready"),
                 ),
             onLoad = {},
