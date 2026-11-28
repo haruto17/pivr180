@@ -129,6 +129,19 @@ class CaptureControllerSettingsTest {
     }
 
     @Test
+    fun `sends a switch to manual exposure with its shutter speed and gain`() {
+        val controller = loaded()
+        val manual = DEFAULTS.copy(exposureMode = ExposureMode.MANUAL, exposureTimeUs = 4000, analogueGain = 2.0)
+
+        controller.changeSettings(manual)
+        val set = sentOnly<SetSettings>()
+        controller.receive(Settings(set.id, manual))
+
+        assertEquals(manual, set.settings)
+        assertEquals(SettingsState.Loaded(manual, result = SaveResult.Saved), settings)
+    }
+
+    @Test
     fun `does not send settings that are the same as the device's`() {
         val controller = loaded()
 
