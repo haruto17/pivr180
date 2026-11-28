@@ -516,6 +516,7 @@ class CaptureController<I>(
                 is Request.Delete -> {
                     deleting -= request.captureId
                     updateList()
+                    requestVisibleThumbnails()
                     state.copy(
                         captureList =
                             state.captureList.copy(

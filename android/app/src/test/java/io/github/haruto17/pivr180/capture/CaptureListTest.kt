@@ -369,6 +369,33 @@ class CaptureListTest {
     }
 
     @Test
+    fun `asks for the thumbnails of a capture again when the device fails to delete it`() {
+        val controller = started(maxInFlight = 2)
+        controller.loaded(1, 2)
+        controller.showCaptures(listOf(captureId(1), captureId(2)))
+        controller.deleteCapture(captureId(2))
+        val delete = sent.filterIsInstance<DeleteCapture>().single()
+        controller.answerThumbnails()
+
+        controller.receive(ErrorMessage(delete.id, ErrorCode.INTERNAL_ERROR, "read-only"))
+
+        assertEquals(listOf(captureId(2), captureId(2)), thumbnailRequests().map { it.captureId })
+    }
+
+    @Test
+    fun `asks for the thumbnails of a capture again when its delete is not answered in time`() {
+        val controller = started(maxInFlight = 2)
+        controller.loaded(1, 2)
+        controller.showCaptures(listOf(captureId(1), captureId(2)))
+        controller.deleteCapture(captureId(2))
+        controller.answerThumbnails()
+
+        deadlines.fireAll()
+
+        assertEquals(listOf(captureId(2), captureId(2)), thumbnailRequests().map { it.captureId })
+    }
+
+    @Test
     fun `does not ask for thumbnails of a capture being deleted`() {
         val controller = started()
         controller.loaded(1)
