@@ -2,15 +2,8 @@ import threading
 from collections.abc import Iterator
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
-from pivr180_device.shutdown import (
-    SHUTDOWN_HEADER,
-    SHUTDOWN_HEADER_VALUE,
-    ShutdownRequest,
-    shutdown_router,
-)
+from pivr180_device.shutdown import ShutdownRequest
 
 
 class BlockingTriggers:
@@ -122,58 +115,3 @@ def test_ctrl_c_while_reading_triggers_is_raised_to_the_consumer():
 
     with pytest.raises(KeyboardInterrupt):
         list(request.until_requested(interrupted()))
-
-
-class RequestRecorder:
-    def __init__(self) -> None:
-        self.calls = 0
-
-    def __call__(self) -> None:
-        self.calls += 1
-
-
-def client_for(recorder: RequestRecorder) -> TestClient:
-    app = FastAPI()
-    app.include_router(shutdown_router(recorder))
-    return TestClient(app)
-
-
-def test_post_requests_a_shutdown_and_accepts():
-    recorder = RequestRecorder()
-
-    response = client_for(recorder).post(
-        "/api/shutdown", headers={SHUTDOWN_HEADER: SHUTDOWN_HEADER_VALUE}
-    )
-
-    assert response.status_code == 202
-    assert response.json() == {"status": "shutting down"}
-    assert recorder.calls == 1
-
-
-def test_post_without_the_request_header_is_forbidden():
-    recorder = RequestRecorder()
-
-    response = client_for(recorder).post("/api/shutdown")
-
-    assert response.status_code == 403
-    assert recorder.calls == 0
-
-
-def test_post_with_a_wrong_request_header_is_forbidden():
-    recorder = RequestRecorder()
-
-    response = client_for(recorder).post(
-        "/api/shutdown", headers={SHUTDOWN_HEADER: "capture"}
-    )
-
-    assert response.status_code == 403
-    assert recorder.calls == 0
-
-
-def test_get_does_not_request_a_shutdown():
-    recorder = RequestRecorder()
-
-    response = client_for(recorder).get("/api/shutdown")
-
-    assert response.status_code == 405
-    assert recorder.calls == 0

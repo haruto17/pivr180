@@ -5,7 +5,6 @@ import threading
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from pivr180_device.camera.base import Controls
@@ -13,7 +12,6 @@ from pivr180_device.slot import CameraSlot
 
 logger = logging.getLogger(__name__)
 
-SETTINGS_PATH = "/api/settings"
 DEFAULT_SETTINGS_FILE = Path("/var/lib/pivr180/camera_settings.json")
 
 WhiteBalance = Literal[
@@ -167,20 +165,3 @@ class CameraSettingsControl:
                 "will not survive a restart",
                 self._file.path,
             )
-
-
-def settings_router(control: CameraSettingsControl) -> APIRouter:
-    router = APIRouter()
-
-    @router.get(SETTINGS_PATH)
-    def get_settings() -> CameraSettings:
-        return control.current
-
-    @router.put(SETTINGS_PATH)
-    def put_settings(settings: CameraSettings) -> CameraSettings:
-        try:
-            return control.apply(settings)
-        except CamerasNotReadyError as error:
-            raise HTTPException(status_code=503, detail=str(error)) from error
-
-    return router

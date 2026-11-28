@@ -8,8 +8,6 @@ from functools import partial
 from pathlib import Path
 from typing import TextIO
 
-from fastapi import FastAPI
-
 from pivr180_device.aoa.base import UsbBus
 from pivr180_device.aoa.link import AoaLink
 from pivr180_device.aoa.pyusb import PyUsbBus
@@ -23,18 +21,15 @@ from pivr180_device.camera_settings import (
     DEFAULT_SETTINGS_FILE,
     CameraSettingsControl,
     SettingsFile,
-    settings_router,
 )
-from pivr180_device.captures_api import captures_router
 from pivr180_device.exposure import ExposurePreview, ExposureSettings, ExposureSync
 from pivr180_device.power import power_off
-from pivr180_device.preview import PreviewFrames, preview_router
-from pivr180_device.shutdown import ShutdownRequest, shutdown_router
+from pivr180_device.preview import PreviewFrames
+from pivr180_device.shutdown import ShutdownRequest
 from pivr180_device.slot import CameraSlot, LiveCameras
 from pivr180_device.status import StatusBoard
 from pivr180_device.storage import DEFAULT_CAPTURE_ROOT, CaptureStorage
 from pivr180_device.sync import SyncedPair, capture_synced_pair
-from pivr180_device.web import create_app, serve
 
 logger = logging.getLogger(__name__)
 
@@ -44,14 +39,11 @@ EXIT_ERROR = 1
 EXIT_INTERRUPTED = 130
 SHUTTER_BUTTON = "button"
 SHUTTER_STDIN = "stdin"
-WEB_HOST = "0.0.0.0"
-DEFAULT_WEB_PORT = 80
 APP_SHUTTER = "app"
 
 OpenPair = Callable[[int, int], AbstractContextManager[CameraPair]]
 OpenLink = Callable[[str], SerialLink]
 ShowStatus = Callable[[Status], None]
-ServeWeb = Callable[[FastAPI, str, int], AbstractContextManager[object]]
 
 
 def _ignore_status(status: Status) -> None:
@@ -196,12 +188,6 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         default=DEFAULT_PORT,
         help=f"AtomS3 Lite serial device path or glob (default: {DEFAULT_PORT})",
     )
-    parser.add_argument(
-        "--web-port",
-        type=int,
-        default=DEFAULT_WEB_PORT,
-        help=f"port to serve the phone web UI on (default: {DEFAULT_WEB_PORT})",
-    )
     return parser.parse_args(argv)
 
 
@@ -214,7 +200,6 @@ def main(
     shutdown: Callable[[], None] = power_off,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
-    serve_web: ServeWeb = serve,
     open_usb_bus: Callable[[], UsbBus] = PyUsbBus,
 ) -> int:
     args = _parse_args(argv)
@@ -239,20 +224,6 @@ def main(
     code = EXIT_OK
     try:
         with ExitStack() as stack:
-            try:
-                app = create_app(
-                    [
-                        preview_router(slot),
-                        settings_router(camera_settings),
-                        shutdown_router(shutdown_request.request),
-                        captures_router(storage, on_deleted=board.deleted),
-                    ]
-                )
-                stack.enter_context(serve_web(app, WEB_HOST, args.web_port))
-            except Exception:
-                # Not exiting: shooting with the button must keep working
-                # without the phone, e.g. when port 80 cannot be bound.
-                logger.exception("web UI is unavailable; shooting continues")
             stack.enter_context(
                 AoaLink(open_usb_bus(), partial(AoaSession, services=aoa_services))
             )

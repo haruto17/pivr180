@@ -12,10 +12,7 @@ from importlib.metadata import entry_points
 from pathlib import Path
 from typing import Any
 
-import httpx2
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 from pivr180_device.aoa.fake import (
     FakeAccessoryPort,
@@ -37,18 +34,12 @@ from pivr180_device.atoms3.pyserial import DEFAULT_PORT
 from pivr180_device.button import Status
 from pivr180_device.camera import CameraPair, Controls, FrameMetadata
 from pivr180_device.camera.fake import FakeCamera, FakeFrame
-from pivr180_device.camera_settings import (
-    SETTINGS_PATH,
-    CameraSettingsControl,
-    SettingsFile,
-)
+from pivr180_device.camera_settings import CameraSettingsControl, SettingsFile
 from pivr180_device.exposure import ExposureSync
-from pivr180_device.preview import PREVIEW_PATH
-from pivr180_device.shutdown import SHUTDOWN_HEADER, SHUTDOWN_HEADER_VALUE
+from pivr180_device.shutdown import ShutdownRequest
 from pivr180_device.slot import CameraSlot
 from pivr180_device.status import StatusBoard
 from pivr180_device.storage import CaptureStorage
-from pivr180_device.web import serve
 
 AUTO = FrameMetadata(
     sensor_timestamp_ns=0,
@@ -467,7 +458,7 @@ def test_releases_cameras_and_stops_preview_on_keyboard_interrupt(
     assert preview_threads() == []
 
 
-def test_lends_the_cameras_to_the_web_ui_once_ready_to_shoot(
+def test_lends_the_cameras_to_the_app_once_ready_to_shoot(
     pair: CameraPair, left: AutoCamera, storage: CaptureStorage
 ):
     slot = CameraSlot()
@@ -527,7 +518,7 @@ def test_restores_the_saved_settings_before_the_first_shot(
             assert restored.items() <= captured_with.items()
 
 
-def test_takes_the_cameras_back_from_the_web_ui_before_stopping_them(
+def test_takes_the_cameras_back_from_the_app_before_stopping_them(
     pair: CameraPair, left: AutoCamera, storage: CaptureStorage
 ):
     slot = CameraSlot()
@@ -797,27 +788,7 @@ def test_stdin_triggers_shoot_per_line_until_quit_or_eof(text: str, count: int):
     assert len(list(stdin_triggers(io.StringIO(text)))) == count
 
 
-class ServeWebRecorder:
-    def __init__(self, *observed: Callable[[], object]) -> None:
-        self._observed = observed
-        self.served: list[tuple[FastAPI, str, int]] = []
-        self.stopped_while: list[tuple[object, ...]] = []
-        self.error: Exception | None = None
-
-    @contextmanager
-    def __call__(self, app: FastAPI, host: str, port: int) -> Iterator[None]:
-        self.served.append((app, host, port))
-        if self.error is not None:
-            raise self.error
-        try:
-            yield
-        finally:
-            self.stopped_while.append(tuple(observe() for observe in self._observed))
-
-
 def main(argv: list[str] | None = None, **kwargs: Any) -> int:
-    # Not the real server: binding port 80 needs privileges the tests lack.
-    kwargs.setdefault("serve_web", ServeWebRecorder())
     # Not the real bus: it would switch whatever phone is plugged into the host.
     kwargs.setdefault("open_usb_bus", lambda: FakeUsbBus([]))
     return capture_main(argv, **kwargs)
@@ -1279,269 +1250,6 @@ def test_main_with_stdin_shutter_never_opens_the_button_or_powers_off(
     assert shutdown.calls == []
 
 
-def test_main_serves_the_web_ui_on_port_80_of_every_interface(
-    pair: CameraPair, tmp_path: Path
-):
-    serve_web = ServeWebRecorder()
-
-    code = main(
-        ["--shutter", "stdin", "--captures-dir", str(tmp_path / "captures")],
-        open_pair=OpenPairRecorder(pair),
-        stdin=io.StringIO("q\n"),
-        serve_web=serve_web,
-    )
-
-    assert code == EXIT_OK
-    [(app, host, port)] = serve_web.served
-    assert (host, port) == ("0.0.0.0", 80)
-    response = TestClient(app).get("/")
-    assert response.status_code == 200
-    assert '<main id="app">' in response.text
-
-
-def test_main_serves_the_web_ui_on_the_given_port(pair: CameraPair, tmp_path: Path):
-    serve_web = ServeWebRecorder()
-
-    main(
-        [
-            "--shutter",
-            "stdin",
-            "--captures-dir",
-            str(tmp_path / "captures"),
-            "--web-port",
-            "8080",
-        ],
-        open_pair=OpenPairRecorder(pair),
-        stdin=io.StringIO("q\n"),
-        serve_web=serve_web,
-    )
-
-    [(_, _, port)] = serve_web.served
-    assert port == 8080
-
-
-def test_main_web_ui_lists_and_deletes_captures_in_the_captures_dir(
-    pair: CameraPair, tmp_path: Path
-):
-    serve_web = ServeWebRecorder()
-    root = tmp_path / "captures"
-
-    main(
-        ["--shutter", "stdin", "--captures-dir", str(root)],
-        open_pair=OpenPairRecorder(pair),
-        stdin=io.StringIO("\nq\n"),
-        serve_web=serve_web,
-    )
-
-    [(app, _, _)] = serve_web.served
-    client = TestClient(app)
-    [capture] = client.get("/api/captures").json()
-    assert capture["id"] == next(root.iterdir()).name
-    assert client.delete(f"/api/captures/{capture['id']}").status_code == 204
-    assert list(root.iterdir()) == []
-
-
-def test_main_stops_the_web_ui_after_the_cameras_and_button_before_power_off(
-    pair: CameraPair, tmp_path: Path
-):
-    open_pair = OpenPairRecorder(pair)
-    rig = ButtonRig((0.0, "press"), (60.0, "release"))
-    shutdown = ShutdownRecorder(lambda: list(serve_web.stopped_while))
-    serve_web = ServeWebRecorder(lambda: open_pair.closed, lambda: rig.link.closed)
-
-    code = main(
-        ["--captures-dir", str(tmp_path / "captures")],
-        open_pair=open_pair,
-        open_link=rig.open_link,
-        shutdown=shutdown,
-        clock=rig.clock,
-        sleep=rig.clock.sleep,
-        serve_web=serve_web,
-    )
-
-    assert code == EXIT_OK
-    assert serve_web.stopped_while == [(True, True)]
-    assert shutdown.calls == [([(True, True)],)]
-
-
-def test_main_stops_the_web_ui_on_ctrl_c(pair: CameraPair, tmp_path: Path):
-    serve_web = ServeWebRecorder()
-
-    code = main(
-        ["--shutter", "stdin", "--captures-dir", str(tmp_path / "captures")],
-        open_pair=OpenPairRecorder(pair),
-        stdin=InterruptingStdin(),
-        serve_web=serve_web,
-    )
-
-    assert code == EXIT_INTERRUPTED
-    assert len(serve_web.stopped_while) == 1
-
-
-class PreviewWatchingStdin(io.StringIO):
-    def __init__(self, serve_web: ServeWebRecorder) -> None:
-        super().__init__()
-        self.serve_web = serve_web
-        self.status: int | None = None
-        self.first_chunk = b""
-
-    def __iter__(self) -> Iterator[str]:
-        [(app, _, _)] = self.serve_web.served
-        with serve(app, "127.0.0.1", 0) as server, httpx2.Client() as client:
-            [listener] = server.servers[0].sockets
-            port = listener.getsockname()[1]
-            url = f"http://127.0.0.1:{port}{PREVIEW_PATH}"
-            with client.stream("GET", url) as response:
-                self.status = response.status_code
-                chunks = response.iter_bytes()
-                self.first_chunk = next(chunks)
-        yield "q\n"
-
-
-def test_main_serves_the_live_preview_only_while_ready_to_shoot(
-    pair: CameraPair, tmp_path: Path
-):
-    serve_web = ServeWebRecorder()
-    stdin = PreviewWatchingStdin(serve_web)
-
-    code = main(
-        ["--shutter", "stdin", "--captures-dir", str(tmp_path / "captures")],
-        open_pair=OpenPairRecorder(pair),
-        stdin=stdin,
-        serve_web=serve_web,
-    )
-
-    assert code == EXIT_OK
-    assert stdin.status == 200
-    assert stdin.first_chunk.startswith(b"--frame\r\n")
-    [(app, _, _)] = serve_web.served
-    assert TestClient(app).get(PREVIEW_PATH).status_code == 503
-
-
-CHANGED_SETTINGS = {"exposure_value": 1.0, "white_balance": "cloudy", "contrast": 0.5}
-
-
-class SettingsChangingStdin(io.StringIO):
-    def __init__(self, serve_web: ServeWebRecorder) -> None:
-        super().__init__()
-        self.serve_web = serve_web
-        self.status: int | None = None
-
-    def __iter__(self) -> Iterator[str]:
-        [(app, _, _)] = self.serve_web.served
-        response = TestClient(app).put(SETTINGS_PATH, json=CHANGED_SETTINGS)
-        self.status = response.status_code
-        yield "\n"
-        yield "q\n"
-
-
-def test_main_web_ui_changes_the_settings_of_both_cameras_while_ready_to_shoot(
-    pair: CameraPair, left: AutoCamera, right: AutoCamera, tmp_path: Path
-):
-    serve_web = ServeWebRecorder()
-    stdin = SettingsChangingStdin(serve_web)
-
-    code = main(
-        ["--shutter", "stdin", "--captures-dir", str(tmp_path / "captures")],
-        open_pair=OpenPairRecorder(pair),
-        stdin=stdin,
-        serve_web=serve_web,
-    )
-
-    assert code == EXIT_OK
-    assert stdin.status == 200
-    changed = {"ExposureValue": 1.0, "AwbMode": 6, "Contrast": 0.5}
-    for camera in (left, right):
-        assert camera.captured_with
-        for captured_with in camera.captured_with:
-            assert changed.items() <= captured_with.items()
-    [(app, _, _)] = serve_web.served
-    client = TestClient(app)
-    assert client.get(SETTINGS_PATH).json() == CHANGED_SETTINGS
-    assert client.put(SETTINGS_PATH, json=CHANGED_SETTINGS).status_code == 503
-
-
-def test_main_keeps_the_settings_changed_on_the_web_ui_after_a_restart(
-    pair: CameraPair, tmp_path: Path
-):
-    path = tmp_path / "kept_settings.json"
-    first_web = ServeWebRecorder()
-    argv = [
-        "--shutter",
-        "stdin",
-        "--captures-dir",
-        str(tmp_path / "captures"),
-        "--settings-file",
-        str(path),
-    ]
-    assert (
-        main(
-            argv,
-            open_pair=OpenPairRecorder(pair),
-            stdin=SettingsChangingStdin(first_web),
-            serve_web=first_web,
-        )
-        == EXIT_OK
-    )
-    bus = CameraBus()
-    left, right = AutoCamera("left", bus), AutoCamera("right", bus)
-    second_web = ServeWebRecorder()
-
-    code = main(
-        argv,
-        open_pair=OpenPairRecorder(CameraPair(left=left, right=right)),
-        stdin=io.StringIO("\nq\n"),
-        serve_web=second_web,
-    )
-
-    assert code == EXIT_OK
-    changed = {"ExposureValue": 1.0, "AwbMode": 6, "Contrast": 0.5}
-    for camera in (left, right):
-        assert camera.captured_with
-        for captured_with in camera.captured_with:
-            assert changed.items() <= captured_with.items()
-    [(app, _, _)] = second_web.served
-    assert TestClient(app).get(SETTINGS_PATH).json() == CHANGED_SETTINGS
-
-
-def test_main_saves_the_settings_to_the_default_file(
-    pair: CameraPair, tmp_path: Path, settings_file: Path
-):
-    serve_web = ServeWebRecorder()
-
-    code = main(
-        ["--shutter", "stdin", "--captures-dir", str(tmp_path / "captures")],
-        open_pair=OpenPairRecorder(pair),
-        stdin=SettingsChangingStdin(serve_web),
-        serve_web=serve_web,
-    )
-
-    assert code == EXIT_OK
-    assert json.loads(settings_file.read_text(encoding="utf-8")) == CHANGED_SETTINGS
-
-
-def test_main_keeps_shooting_when_the_web_ui_cannot_start(
-    pair: CameraPair, tmp_path: Path, caplog: pytest.LogCaptureFixture
-):
-    serve_web = ServeWebRecorder()
-    serve_web.error = RuntimeError("web server failed to listen on 0.0.0.0:80")
-    root = tmp_path / "captures"
-
-    with caplog.at_level(logging.ERROR, logger="pivr180_device.app"):
-        code = main(
-            ["--shutter", "stdin", "--captures-dir", str(root)],
-            open_pair=OpenPairRecorder(pair),
-            stdin=io.StringIO("\nq\n"),
-            serve_web=serve_web,
-        )
-
-    assert code == EXIT_OK
-    assert len(list(root.iterdir())) == 1
-    [failure] = caplog.records
-    assert "web UI is unavailable" in failure.getMessage()
-    assert "0.0.0.0:80" in str(failure.exc_info[1])
-
-
 def test_capture_command_is_installed_as_a_console_script():
     [script] = entry_points(group="console_scripts", name="pivr180-capture")
 
@@ -1550,19 +1258,6 @@ def test_capture_command_is_installed_as_a_console_script():
 
 def saved(root: Path) -> list[Path]:
     return sorted(root.iterdir()) if root.exists() else []
-
-
-class WebShutdown:
-    def __init__(self, serve_web: ServeWebRecorder) -> None:
-        self._serve_web = serve_web
-        self.responses: list[int] = []
-
-    def __call__(self) -> None:
-        [(app, _, _)] = self._serve_web.served
-        response = TestClient(app).post(
-            "/api/shutdown", headers={SHUTDOWN_HEADER: SHUTDOWN_HEADER_VALUE}
-        )
-        self.responses.append(response.status_code)
 
 
 class WaitingStdin(io.StringIO):
@@ -1579,18 +1274,70 @@ class WaitingStdin(io.StringIO):
         self.release.wait(timeout=5.0)
 
 
-def test_main_powers_off_on_a_web_request_after_releasing_cameras_and_button(
-    pair: CameraPair, left: AutoCamera, right: AutoCamera, tmp_path: Path
+class Phone:
+    def __init__(self) -> None:
+        self.port = GatedAccessoryPort()
+        # Not connected at the first scan: a phone already in accessory mode then
+        # is reset before it is opened.
+        self.bus = FakeUsbBus([], [fake_accessory((1, 3), self.port)])
+        self.answers: list[str | None] = []
+        self.shutdown_requested = threading.Event()
+        self._ids = itertools.count(HELLO["id"] + 1)
+        self._greeted = False
+
+    def ask(self, request: dict[str, Any]) -> None:
+        if not self._greeted:
+            self.port.feed(encode_frame(json_frame(HELLO)))
+            self._greeted = True
+        request_id = next(self._ids)
+        self.port.feed(encode_frame(json_frame({**request, "id": request_id})))
+        answers: list[str] = []
+
+        def answered(written: list[bytes]) -> bool:
+            answers[:] = [
+                kind
+                for kind, answer_id in aoa_answers(written)
+                if answer_id == request_id
+            ]
+            return bool(answers)
+
+        self.port.wait_until(answered)
+        self.answers.append(answers[0] if answers else None)
+
+    def shutdown(self) -> None:
+        self.ask({"type": "shutdown"})
+        # Not done on the ok alone: the session asks main to shut down only once
+        # the ok is sent, and the callers rely on the request having been made.
+        self.shutdown_requested.wait(timeout=5.0)
+
+
+@pytest.fixture
+def phone(monkeypatch: pytest.MonkeyPatch) -> Phone:
+    phone = Phone()
+    request = ShutdownRequest.request
+
+    def recording_request(self: ShutdownRequest) -> None:
+        request(self)
+        phone.shutdown_requested.set()
+
+    monkeypatch.setattr(ShutdownRequest, "request", recording_request)
+    return phone
+
+
+def test_main_powers_off_on_a_phone_request_after_releasing_cameras_and_button(
+    pair: CameraPair,
+    left: AutoCamera,
+    right: AutoCamera,
+    tmp_path: Path,
+    phone: Phone,
 ):
     open_pair = OpenPairRecorder(pair)
     root = tmp_path / "captures"
-    serve_web = ServeWebRecorder()
-    web_shutdown = WebShutdown(serve_web)
     rig = ButtonRig(
         (0.0, "press"),
         (0.5, "release"),
         (1.0, lambda: wait_for(lambda: len(saved(root)) == 1)),
-        (1.5, web_shutdown),
+        (1.5, phone.shutdown),
         (60.0, "hello"),
     )
     shutdown = ShutdownRecorder(
@@ -1608,21 +1355,19 @@ def test_main_powers_off_on_a_web_request_after_releasing_cameras_and_button(
         shutdown=shutdown,
         clock=rig.clock,
         sleep=rig.clock.sleep,
-        serve_web=serve_web,
+        open_usb_bus=lambda: phone.bus,
     )
 
     assert code == EXIT_OK
-    assert web_shutdown.responses == [202]
+    assert phone.answers == ["ok"]
     assert shutdown.calls == [(True, True, False, [], 1)]
 
 
-def test_main_saves_the_capture_under_way_then_powers_off_on_a_web_request(
-    pair: CameraPair, left: AutoCamera, tmp_path: Path
+def test_main_saves_the_capture_under_way_then_powers_off_on_a_phone_request(
+    pair: CameraPair, left: AutoCamera, tmp_path: Path, phone: Phone
 ):
     open_pair = OpenPairRecorder(pair)
     root = tmp_path / "captures"
-    serve_web = ServeWebRecorder()
-    web_shutdown = WebShutdown(serve_web)
     rig = ButtonRig(
         (0.0, "press"),
         (0.5, "release"),
@@ -1633,9 +1378,9 @@ def test_main_saves_the_capture_under_way_then_powers_off_on_a_web_request(
     capture_frame = left.capture_frame
 
     def capture_frame_requesting_shutdown() -> FakeFrame:
-        if not web_shutdown.responses:
+        if not phone.answers:
             assert wait_for(lambda: rig.clock.now >= 1.5)
-            web_shutdown()
+            phone.shutdown()
         return capture_frame()
 
     left.capture_frame = capture_frame_requesting_shutdown
@@ -1652,22 +1397,20 @@ def test_main_saves_the_capture_under_way_then_powers_off_on_a_web_request(
         shutdown=shutdown,
         clock=rig.clock,
         sleep=rig.clock.sleep,
-        serve_web=serve_web,
+        open_usb_bus=lambda: phone.bus,
     )
 
     assert code == EXIT_OK
-    assert web_shutdown.responses == [202]
+    assert phone.answers == ["ok"]
     assert shutdown.calls == [(True, True, 1)]
 
 
-def test_main_with_stdin_shutter_powers_off_on_a_web_request_while_stdin_waits(
-    pair: CameraPair, tmp_path: Path
+def test_main_with_stdin_shutter_powers_off_on_a_phone_request_while_stdin_waits(
+    pair: CameraPair, tmp_path: Path, phone: Phone
 ):
     open_pair = OpenPairRecorder(pair)
     root = tmp_path / "captures"
-    serve_web = ServeWebRecorder()
-    web_shutdown = WebShutdown(serve_web)
-    stdin = WaitingStdin(web_shutdown)
+    stdin = WaitingStdin(phone.shutdown)
     shutdown = ShutdownRecorder(lambda: open_pair.closed, lambda: len(saved(root)))
 
     try:
@@ -1676,25 +1419,27 @@ def test_main_with_stdin_shutter_powers_off_on_a_web_request_while_stdin_waits(
             open_pair=open_pair,
             stdin=stdin,
             shutdown=shutdown,
-            serve_web=serve_web,
+            open_usb_bus=lambda: phone.bus,
         )
     finally:
         stdin.release.set()
 
     assert code == EXIT_OK
-    assert web_shutdown.responses == [202]
+    assert phone.answers == ["ok"]
     assert shutdown.calls == [(True, 1)]
 
 
-def test_main_powers_off_on_a_web_request_even_when_the_capture_fails(
-    pair: CameraPair, left: AutoCamera, right: AutoCamera, tmp_path: Path
+def test_main_powers_off_on_a_phone_request_even_when_the_capture_fails(
+    pair: CameraPair,
+    left: AutoCamera,
+    right: AutoCamera,
+    tmp_path: Path,
+    phone: Phone,
 ):
-    serve_web = ServeWebRecorder()
-    web_shutdown = WebShutdown(serve_web)
     capture_frame = left.capture_frame
 
     def capture_frame_then_reject_resume() -> FakeFrame:
-        web_shutdown()
+        phone.shutdown()
         right.rejected_controls = Controls(AeEnable=False, AwbEnable=False)
         return capture_frame()
 
@@ -1709,7 +1454,7 @@ def test_main_powers_off_on_a_web_request_even_when_the_capture_fails(
             open_pair=open_pair,
             stdin=stdin,
             shutdown=shutdown,
-            serve_web=serve_web,
+            open_usb_bus=lambda: phone.bus,
         )
     finally:
         stdin.release.set()
@@ -1830,6 +1575,89 @@ def test_main_shoots_and_powers_off_on_the_phone_s_requests(
     assert len(list(root.iterdir())) == 1
     assert shutdown.calls == [()]
     assert aoa_link_threads() == []
+
+
+CHANGED_SETTINGS = {"exposure_value": 1.0, "white_balance": "cloudy", "contrast": 0.5}
+CHANGED_CONTROLS = {"ExposureValue": 1.0, "AwbMode": 6, "Contrast": 0.5}
+
+
+class SettingsChangingStdin(io.StringIO):
+    def __init__(self, phone: Phone) -> None:
+        super().__init__()
+        self._phone = phone
+
+    def __iter__(self) -> Iterator[str]:
+        self._phone.ask({"type": "set_settings", "settings": CHANGED_SETTINGS})
+        yield "\n"
+        yield "q\n"
+
+
+def test_main_changes_the_settings_of_both_cameras_on_a_phone_request(
+    pair: CameraPair, left: AutoCamera, right: AutoCamera, tmp_path: Path, phone: Phone
+):
+    code = main(
+        ["--shutter", "stdin", "--captures-dir", str(tmp_path / "captures")],
+        open_pair=OpenPairRecorder(pair),
+        stdin=SettingsChangingStdin(phone),
+        open_usb_bus=lambda: phone.bus,
+    )
+
+    assert code == EXIT_OK
+    assert phone.answers == ["settings"]
+    for camera in (left, right):
+        assert camera.captured_with
+        for captured_with in camera.captured_with:
+            assert CHANGED_CONTROLS.items() <= captured_with.items()
+
+
+def test_main_keeps_the_settings_changed_on_the_phone_after_a_restart(
+    pair: CameraPair, tmp_path: Path, phone: Phone
+):
+    argv = [
+        "--shutter",
+        "stdin",
+        "--captures-dir",
+        str(tmp_path / "captures"),
+        "--settings-file",
+        str(tmp_path / "kept_settings.json"),
+    ]
+    assert (
+        main(
+            argv,
+            open_pair=OpenPairRecorder(pair),
+            stdin=SettingsChangingStdin(phone),
+            open_usb_bus=lambda: phone.bus,
+        )
+        == EXIT_OK
+    )
+    bus = CameraBus()
+    left, right = AutoCamera("left", bus), AutoCamera("right", bus)
+
+    code = main(
+        argv,
+        open_pair=OpenPairRecorder(CameraPair(left=left, right=right)),
+        stdin=io.StringIO("\nq\n"),
+    )
+
+    assert code == EXIT_OK
+    for camera in (left, right):
+        assert camera.captured_with
+        for captured_with in camera.captured_with:
+            assert CHANGED_CONTROLS.items() <= captured_with.items()
+
+
+def test_main_saves_the_settings_to_the_default_file(
+    pair: CameraPair, tmp_path: Path, settings_file: Path, phone: Phone
+):
+    code = main(
+        ["--shutter", "stdin", "--captures-dir", str(tmp_path / "captures")],
+        open_pair=OpenPairRecorder(pair),
+        stdin=SettingsChangingStdin(phone),
+        open_usb_bus=lambda: phone.bus,
+    )
+
+    assert code == EXIT_OK
+    assert json.loads(settings_file.read_text(encoding="utf-8")) == CHANGED_SETTINGS
 
 
 def test_main_keeps_shooting_when_usb_is_unavailable(pair: CameraPair, tmp_path: Path):

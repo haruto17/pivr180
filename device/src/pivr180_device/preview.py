@@ -1,23 +1,14 @@
-import asyncio
 import io
-import logging
 import threading
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import Callable
 
-from fastapi import APIRouter, HTTPException
-from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import StreamingResponse
 from PIL import Image
 
 from pivr180_device.slot import CameraSlot
 
-logger = logging.getLogger(__name__)
-
-PREVIEW_PATH = "/api/preview.mjpg"
 MAX_FPS = 5.0
 JPEG_QUALITY = 70
-BOUNDARY = "frame"
 
 
 def side_by_side_jpeg(
@@ -62,48 +53,3 @@ class PreviewFrames:
             self._jpeg = side_by_side_jpeg(left, right)
             self._taken_at = now
             return self._jpeg
-
-
-def mjpeg_part(jpeg: bytes) -> bytes:
-    header = (
-        f"--{BOUNDARY}\r\n"
-        "Content-Type: image/jpeg\r\n"
-        f"Content-Length: {len(jpeg)}\r\n\r\n"
-    ).encode("ascii")
-    return header + jpeg + b"\r\n"
-
-
-def preview_router(
-    slot: CameraSlot,
-    max_fps: float = MAX_FPS,
-    clock: Callable[[], float] = time.monotonic,
-) -> APIRouter:
-    interval_s = 1 / max_fps
-    frames = PreviewFrames(slot, interval_s, clock)
-    router = APIRouter()
-
-    async def stream() -> AsyncIterator[bytes]:
-        while True:
-            try:
-                jpeg = await run_in_threadpool(frames.latest)
-            except Exception:
-                logger.exception("live preview failed; ending the stream")
-                return
-            if jpeg is None:
-                return
-            yield mjpeg_part(jpeg)
-            # Not shortened by the time taken to capture: the next frame would
-            # then come within the interval and get the same cached JPEG again.
-            await asyncio.sleep(interval_s)
-
-    @router.get(PREVIEW_PATH)
-    async def preview() -> StreamingResponse:
-        if not slot.ready:
-            raise HTTPException(status_code=503, detail="cameras are not ready")
-        return StreamingResponse(
-            stream(),
-            media_type=f"multipart/x-mixed-replace; boundary={BOUNDARY}",
-            headers={"Cache-Control": "no-store"},
-        )
-
-    return router
