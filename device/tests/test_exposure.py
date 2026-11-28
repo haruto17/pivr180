@@ -13,6 +13,7 @@ from pivr180_device.exposure import (
     ExposurePreview,
     ExposureSettings,
     ExposureSync,
+    ManualExposure,
 )
 
 LOCKED_CONTROLS = {
@@ -415,13 +416,98 @@ def test_overlapping_shoots_do_not_resume_preview_mid_capture():
     assert left.controls["AeEnable"] is True
 
 
+MANUAL = ManualExposure(exposure_time_us=2_000, analogue_gain=4.0)
+MANUAL_CONTROLS = {"AeEnable": False, "ExposureTime": 2_000, "AnalogueGain": 4.0}
+
+
 def test_apply_controls_sets_the_controls_on_both_cameras():
     sync, left, right = make_sync()
 
-    sync.apply_controls(Controls(ExposureValue=-1.0, AwbMode=5, Contrast=1.5))
+    sync.apply_controls(Controls(ExposureValue=-1.0, AwbMode=5, Contrast=1.5), None)
 
-    assert left.controls == {"ExposureValue": -1.0, "AwbMode": 5, "Contrast": 1.5}
-    assert right.controls == {"ExposureValue": -1.0, "AwbMode": 5, "Contrast": 1.5}
+    controls = {"ExposureValue": -1.0, "AwbMode": 5, "Contrast": 1.5}
+    assert left.controls == {**controls, "AeEnable": True, "AwbEnable": True}
+    assert right.controls == {**controls, "AeEnable": False, "AwbEnable": False}
+
+
+def test_apply_controls_sets_the_manual_exposure_on_both_cameras():
+    sync, left, right = make_sync()
+
+    sync.apply_controls(Controls(Contrast=1.5), MANUAL)
+
+    assert left.controls == {"Contrast": 1.5, "AwbEnable": True, **MANUAL_CONTROLS}
+    assert right.controls == {"Contrast": 1.5, "AwbEnable": False, **MANUAL_CONTROLS}
+
+
+def test_apply_controls_without_manual_exposure_resumes_left_auto_exposure():
+    sync, left, right = make_sync()
+    sync.apply_controls(Controls(), MANUAL)
+
+    sync.apply_controls(Controls(), None)
+
+    assert left.controls["AeEnable"] is True
+    assert right.controls["AeEnable"] is False
+
+
+def test_sync_once_in_manual_exposure_copies_only_left_colour_gains():
+    sync, left, right = make_sync(
+        [
+            make_frame(
+                exposure_time_us=33_333, analogue_gain=4.5, colour_gains=(1.8, 2.2)
+            )
+        ]
+    )
+    sync.apply_controls(Controls(), MANUAL)
+
+    settings = sync.sync_once()
+
+    assert settings == ExposureSettings(2_000, 4.0, (1.8, 2.2))
+    assert right.controls == {
+        "AeEnable": False,
+        "AwbEnable": False,
+        "ExposureTime": 2_000,
+        "AnalogueGain": 4.0,
+        "ColourGains": (1.8, 2.2),
+    }
+    assert left.controls == {"AwbEnable": True, **MANUAL_CONTROLS}
+
+
+def test_shoot_in_manual_exposure_locks_both_cameras_to_the_manual_values():
+    auto = make_metadata(exposure_time_us=20_000, analogue_gain=1.5)
+    left = ControlledCamera("left", auto)
+    right = ControlledCamera("right", make_metadata(exposure_time_us=1))
+    pair = CameraPair(left=left, right=right)
+    pair.start()
+    sync = ExposureSync(pair, settle_frames=0, stable_frames=1)
+    sync.resume_preview()
+    sync.apply_controls(Controls(), MANUAL)
+    seen: list[tuple[ExposureSettings, Controls, Controls]] = []
+
+    sync.shoot(lambda settings: seen.append((settings, left.controls, right.controls)))
+
+    locked = {
+        "AeEnable": False,
+        "AwbEnable": False,
+        "ExposureTime": 2_000,
+        "AnalogueGain": 4.0,
+        "ColourGains": (2.0, 1.5),
+    }
+    assert seen == [(ExposureSettings(2_000, 4.0, (2.0, 1.5)), locked, locked)]
+    assert left.controls == {**locked, "AwbEnable": True}
+    assert right.controls["ExposureTime"] == 2_000
+    assert right.controls["AnalogueGain"] == 4.0
+
+
+def test_shoot_in_manual_exposure_locks_to_the_value_left_reports():
+    rounded = make_frame(exposure_time_us=1_971, analogue_gain=4.0)
+    sync, left, right = make_sync([rounded, rounded], [rounded])
+    sync.apply_controls(Controls(), MANUAL)
+
+    settings = sync.shoot(lambda settings: settings)
+
+    assert settings == ExposureSettings(1_971, 4.0, (2.0, 1.5))
+    assert right.controls_history[-2]["ExposureTime"] == 1_971
+    assert left.controls["ExposureTime"] == 2_000
 
 
 class RecordingCamera(FakeCamera):
@@ -448,7 +534,7 @@ def test_apply_controls_skips_the_settle_frames_on_both_cameras_after_setting():
     pair.start()
     sync = ExposureSync(pair, settle_frames=2, stable_frames=1)
 
-    sync.apply_controls(Controls(Contrast=1.5))
+    sync.apply_controls(Controls(Contrast=1.5), None)
     applied_events = list(events)
 
     assert applied_events == [
@@ -478,7 +564,7 @@ def test_apply_controls_waits_until_the_shot_under_way_ends():
     shooting.start()
     assert entered.wait(timeout=5)
     applying = threading.Thread(
-        target=sync.apply_controls, args=(Controls(Contrast=1.5),)
+        target=sync.apply_controls, args=(Controls(Contrast=1.5), None)
     )
     applying.start()
     applying.join(timeout=0.2)

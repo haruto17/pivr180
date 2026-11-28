@@ -527,6 +527,49 @@ def test_restores_the_saved_settings_before_the_first_shot(
             assert restored.items() <= captured_with.items()
 
 
+def test_shoots_both_cameras_with_the_saved_manual_exposure(
+    pair: CameraPair,
+    left: AutoCamera,
+    right: AutoCamera,
+    storage: CaptureStorage,
+    tmp_path: Path,
+):
+    slot = CameraSlot()
+    path = tmp_path / "saved_settings.json"
+    path.write_text(
+        json.dumps(
+            {
+                "exposure_value": 0.0,
+                "white_balance": "auto",
+                "contrast": 1.0,
+                "exposure_mode": "manual",
+                "exposure_time_us": 2_000,
+                "analogue_gain": 4.0,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    run(
+        pair,
+        storage,
+        [None],
+        slot=slot,
+        settings=CameraSettingsControl(slot, SettingsFile(path)),
+    )
+
+    [directory] = storage.root.iterdir()
+    meta = json.loads((directory / "meta.json").read_text(encoding="utf-8"))
+    for camera in (left, right):
+        assert camera.captured_with
+        for captured_with in camera.captured_with:
+            assert captured_with["ExposureTime"] == 2_000
+            assert captured_with["AnalogueGain"] == 4.0
+    assert meta["exposure"]["exposure_time_us"] == 2_000
+    assert meta["exposure"]["analogue_gain"] == 4.0
+    assert left.controls["AeEnable"] is False
+
+
 def test_takes_the_cameras_back_from_the_web_ui_before_stopping_them(
     pair: CameraPair, left: AutoCamera, storage: CaptureStorage
 ):
@@ -1418,7 +1461,14 @@ def test_main_serves_the_live_preview_only_while_ready_to_shoot(
     assert TestClient(app).get(PREVIEW_PATH).status_code == 503
 
 
-CHANGED_SETTINGS = {"exposure_value": 1.0, "white_balance": "cloudy", "contrast": 0.5}
+CHANGED_SETTINGS = {
+    "exposure_value": 1.0,
+    "white_balance": "cloudy",
+    "contrast": 0.5,
+    "exposure_mode": "auto",
+    "exposure_time_us": 8_000,
+    "analogue_gain": 1.0,
+}
 
 
 class SettingsChangingStdin(io.StringIO):
@@ -1726,7 +1776,7 @@ def aoa_link_threads() -> list[threading.Thread]:
     ]
 
 
-HELLO = {"type": "hello", "id": 1, "protocol_version": 2, "app_version": "0.1.0"}
+HELLO = {"type": "hello", "id": 1, "protocol_version": 3, "app_version": "0.1.0"}
 
 
 def aoa_answers(written: list[bytes]) -> list[tuple[str, Any]]:

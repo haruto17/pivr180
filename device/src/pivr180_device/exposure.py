@@ -79,6 +79,19 @@ class ExposureSettings:
         )
 
 
+@dataclass(frozen=True)
+class ManualExposure:
+    exposure_time_us: int
+    analogue_gain: float
+
+    def to_controls(self) -> Controls:
+        return Controls(
+            AeEnable=False,
+            ExposureTime=self.exposure_time_us,
+            AnalogueGain=self.analogue_gain,
+        )
+
+
 class ExposureSync:
     def __init__(
         self,
@@ -103,6 +116,7 @@ class ExposureSync:
         self._mutex = threading.Lock()
         self._shutter = threading.Lock()
         self._locked_settings: ExposureSettings | None = None
+        self._manual_exposure: ManualExposure | None = None
 
     @property
     def locked_settings(self) -> ExposureSettings | None:
@@ -113,14 +127,19 @@ class ExposureSync:
         with self._shutter:
             self._resume_preview()
 
-    def apply_controls(self, controls: Controls) -> None:
+    def apply_controls(
+        self, controls: Controls, manual_exposure: ManualExposure | None
+    ) -> None:
         # Not without the shutter: a shot under way would take left and right
         # with different settings if one camera changed before the other.
         # Not released right after set_controls: controls are queued, so a shot
         # started at once would lock AE/AWB from frames with the old settings.
         with self._shutter:
-            self._pair.right.set_controls(controls)
-            self._pair.left.set_controls(controls)
+            with self._mutex:
+                self._manual_exposure = manual_exposure
+                right, left = self._preview_controls()
+                self._pair.right.set_controls(Controls(**controls, **right))
+                self._pair.left.set_controls(Controls(**controls, **left))
             self._skip_settle_frames(self._pair.right)
             self._skip_settle_frames(self._pair.left)
 
@@ -129,6 +148,13 @@ class ExposureSync:
             if self._locked_settings is not None:
                 return None
             settings = self._read_left()
+            manual = self._manual_exposure
+            if manual is not None:
+                settings = ExposureSettings(
+                    exposure_time_us=manual.exposure_time_us,
+                    analogue_gain=manual.analogue_gain,
+                    colour_gains=settings.colour_gains,
+                )
             self._pair.right.set_controls(settings.to_manual_controls())
             return settings
 
@@ -144,12 +170,28 @@ class ExposureSync:
 
     def _resume_preview(self) -> None:
         with self._mutex:
-            self._pair.right.set_controls(Controls(AeEnable=False, AwbEnable=False))
-            self._pair.left.set_controls(Controls(AeEnable=True, AwbEnable=True))
+            right, left = self._preview_controls()
+            self._pair.right.set_controls(right)
+            self._pair.left.set_controls(left)
             self._locked_settings = None
+
+    def _preview_controls(self) -> tuple[Controls, Controls]:
+        manual = self._manual_exposure
+        if manual is None:
+            return (
+                Controls(AeEnable=False, AwbEnable=False),
+                Controls(AeEnable=True, AwbEnable=True),
+            )
+        return (
+            Controls(AwbEnable=False, **manual.to_controls()),
+            Controls(AwbEnable=True, **manual.to_controls()),
+        )
 
     def _lock(self) -> ExposureSettings:
         with self._mutex:
+            # Not the manual exposure as set: the driver rounds ExposureTime to
+            # whole sensor lines, which at fast shutter speeds is further off than
+            # APPLIED_REL_TOL, while left reports the value it actually exposes.
             settings = self._read_left()
             controls = settings.to_manual_controls()
             # Not left first: a failure on right would leave left locked while
