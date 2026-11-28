@@ -245,9 +245,9 @@ class AoaLink:
             self._reset(device)
             return
         self._connected.set()
-        lost = True
+        needs_reset = False
         try:
-            lost = not self._read_until_lost(port, connection, session)
+            needs_reset = self._read_until_lost(port, connection, session)
         finally:
             self._connected.clear()
             connection.close()
@@ -256,7 +256,7 @@ class AoaLink:
             except Exception:
                 logger.exception("AOA session failed to close")
             logger.info("AOA disconnected from %s", device.name)
-        if lost:
+        if needs_reset:
             self._needs_reset.add(device.key)
             self._reset(device)
 
@@ -267,7 +267,7 @@ class AoaLink:
         while not self._stop.is_set():
             if connection.broken:
                 logger.warning("failed to send to %s; reconnecting", connection.name)
-                return False
+                return True
             try:
                 frames = decoder.feed(port.read())
             except FrameError as error:
@@ -276,10 +276,11 @@ class AoaLink:
                     connection.name,
                     error,
                 )
-                return False
+                return True
             except OSError as error:
                 logger.warning("lost %s (%s); reconnecting", connection.name, error)
-                return False
+                # Not reset: the cable was pulled, so there is no device to reset.
+                return error.errno != errno.ENODEV
             for frame in frames:
                 try:
                     session.on_frame(frame)
@@ -290,7 +291,7 @@ class AoaLink:
                         "AOA session failed to handle a frame from %s",
                         connection.name,
                     )
-        return True
+        return False
 
     def _warn_once(self, device: UsbDevice, message: str) -> None:
         if device.key in self._warned:

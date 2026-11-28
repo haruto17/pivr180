@@ -232,6 +232,31 @@ def test_reconnects_with_a_new_session_after_the_cable_is_pulled_and_replugged()
         assert phone.controls[-1] == (START, 0, b"")
 
 
+def test_does_not_reset_an_accessory_whose_cable_is_pulled_while_reading(caplog):
+    port = FakeAccessoryPort([OSError(errno.ENODEV, "No such device")])
+    accessory = fake_accessory((1, 3), port)
+    bus = FakeUsbBus([], [accessory], [])
+    sessions = SessionRecorder()
+
+    with caplog.at_level(logging.INFO), make_link(bus, sessions):
+        assert wait_for(lambda: bool(sessions.sessions))
+        assert sessions.sessions[0].closed.wait(5.0)
+        assert wait_for(lambda: bus.finished)
+
+    assert accessory.reset_count == 0
+    assert port.closed
+    messages = [record.getMessage() for record in caplog.records]
+    assert "AOA disconnected from fake (1, 3)" in messages
+    assert not any(message.startswith("resetting") for message in messages)
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.levelno >= logging.WARNING
+    ]
+    assert len(warnings) == 1
+    assert warnings[0].startswith("lost fake (1, 3)")
+
+
 def test_a_closed_connection_refuses_to_send():
     first_port = FakeAccessoryPort([OSError(errno.ENODEV, "No such device")])
     second_port = FakeAccessoryPort()
