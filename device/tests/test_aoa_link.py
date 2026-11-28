@@ -393,6 +393,26 @@ def test_resets_the_connection_after_a_failed_send():
             connection.send(SHUTTER)
 
 
+def test_does_not_reset_an_accessory_whose_cable_is_pulled_while_sending(caplog):
+    port = FakeAccessoryPort(write_error=OSError(errno.ENODEV, "No such device"))
+    accessory = fake_accessory((1, 3), port)
+    bus = FakeUsbBus([], [accessory], [])
+    sessions = SessionRecorder()
+
+    with caplog.at_level(logging.INFO), make_link(bus, sessions) as link:
+        assert wait_for(lambda: link.connected)
+        with pytest.raises(OSError):
+            sessions.sessions[0].connection.send(SHUTTER)
+
+        assert sessions.sessions[0].closed.wait(5.0)
+        assert wait_for(lambda: bus.finished)
+
+    assert accessory.reset_count == 0
+    assert port.closed
+    messages = [record.getMessage() for record in caplog.records]
+    assert not any(message.startswith("could not reset") for message in messages)
+
+
 def test_resets_an_accessory_left_from_before_start_before_opening_it():
     port = FakeAccessoryPort()
     stale = fake_accessory((1, 3), port)

@@ -33,6 +33,7 @@ class Connection:
         self._write_lock = threading.Lock()
         self._closed = False
         self._broken = False
+        self._gone = False
 
     @property
     def closed(self) -> bool:
@@ -43,6 +44,11 @@ class Connection:
     def broken(self) -> bool:
         with self._lock:
             return self._broken
+
+    @property
+    def gone(self) -> bool:
+        with self._lock:
+            return self._gone
 
     def send(self, frame: Frame) -> None:
         data = encode_frame(frame)
@@ -58,11 +64,12 @@ class Connection:
                     )
             try:
                 self._port.write(data)
-            except OSError:
+            except OSError as error:
                 # Not left open: a partial write leaves the app mid-frame, so every
                 # later frame on this stream would be misread.
                 with self._lock:
                     self._broken = True
+                    self._gone = error.errno == errno.ENODEV
                 raise
 
     def close(self) -> None:
@@ -267,7 +274,7 @@ class AoaLink:
         while not self._stop.is_set():
             if connection.broken:
                 logger.warning("failed to send to %s; reconnecting", connection.name)
-                return True
+                return not connection.gone
             try:
                 frames = decoder.feed(port.read())
             except FrameError as error:
