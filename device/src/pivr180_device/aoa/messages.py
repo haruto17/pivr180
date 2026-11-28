@@ -50,6 +50,12 @@ def _non_empty_string(value: Any) -> str:
 
 
 def _camera_settings(value: Any) -> CameraSettings:
+    # Not left to the model's defaults: they are there for settings files saved
+    # before manual exposure, while the protocol requires every setting.
+    if isinstance(value, dict):
+        missing = [name for name in CameraSettings.model_fields if name not in value]
+        if missing:
+            raise ValueError(f"needs {', '.join(missing)}")
     try:
         return CameraSettings.model_validate(value, strict=True)
     except ValidationError as error:
