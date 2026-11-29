@@ -33,6 +33,7 @@ class Connection:
         self._write_lock = threading.Lock()
         self._closed = False
         self._broken = False
+        self._gone = False
 
     @property
     def closed(self) -> bool:
@@ -43,6 +44,11 @@ class Connection:
     def broken(self) -> bool:
         with self._lock:
             return self._broken
+
+    @property
+    def gone(self) -> bool:
+        with self._lock:
+            return self._gone
 
     def send(self, frame: Frame) -> None:
         data = encode_frame(frame)
@@ -58,11 +64,12 @@ class Connection:
                     )
             try:
                 self._port.write(data)
-            except OSError:
+            except OSError as error:
                 # Not left open: a partial write leaves the app mid-frame, so every
                 # later frame on this stream would be misread.
                 with self._lock:
                     self._broken = True
+                    self._gone = error.errno == errno.ENODEV
                 raise
 
     def close(self) -> None:
@@ -245,9 +252,9 @@ class AoaLink:
             self._reset(device)
             return
         self._connected.set()
-        lost = True
+        needs_reset = False
         try:
-            lost = not self._read_until_lost(port, connection, session)
+            needs_reset = self._read_until_lost(port, connection, session)
         finally:
             self._connected.clear()
             connection.close()
@@ -256,7 +263,7 @@ class AoaLink:
             except Exception:
                 logger.exception("AOA session failed to close")
             logger.info("AOA disconnected from %s", device.name)
-        if lost:
+        if needs_reset:
             self._needs_reset.add(device.key)
             self._reset(device)
 
@@ -267,7 +274,7 @@ class AoaLink:
         while not self._stop.is_set():
             if connection.broken:
                 logger.warning("failed to send to %s; reconnecting", connection.name)
-                return False
+                return not connection.gone
             try:
                 frames = decoder.feed(port.read())
             except FrameError as error:
@@ -276,10 +283,11 @@ class AoaLink:
                     connection.name,
                     error,
                 )
-                return False
+                return True
             except OSError as error:
                 logger.warning("lost %s (%s); reconnecting", connection.name, error)
-                return False
+                # Not reset: the cable was pulled, so there is no device to reset.
+                return error.errno != errno.ENODEV
             for frame in frames:
                 try:
                     session.on_frame(frame)
@@ -290,7 +298,7 @@ class AoaLink:
                         "AOA session failed to handle a frame from %s",
                         connection.name,
                     )
-        return True
+        return False
 
     def _warn_once(self, device: UsbDevice, message: str) -> None:
         if device.key in self._warned:

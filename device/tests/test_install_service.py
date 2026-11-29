@@ -110,10 +110,10 @@ def test_installed_unit_stops_like_ctrl_c(tmp_path):
     assert "SuccessExitStatus=130\n" in unit
 
 
-def test_installed_unit_may_bind_port_80_for_the_web_ui(tmp_path):
+def test_installed_unit_grants_no_extra_capabilities(tmp_path):
     _, _, unit = install(tmp_path)
 
-    assert "AmbientCapabilities=CAP_NET_BIND_SERVICE\n" in unit
+    assert "AmbientCapabilities=" not in unit
 
 
 def test_installed_unit_provides_the_directory_for_the_camera_settings(tmp_path):
