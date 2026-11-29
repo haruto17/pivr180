@@ -6,6 +6,7 @@ import io.github.haruto17.pivr180.protocol.CaptureMode
 import io.github.haruto17.pivr180.protocol.DeviceState
 import io.github.haruto17.pivr180.protocol.ErrorCode
 import io.github.haruto17.pivr180.protocol.ErrorMessage
+import io.github.haruto17.pivr180.protocol.ExposureMode
 import io.github.haruto17.pivr180.protocol.GetMode
 import io.github.haruto17.pivr180.protocol.GetThumbnail
 import io.github.haruto17.pivr180.protocol.LastCapture
@@ -256,7 +257,7 @@ class CaptureControllerTest {
     fun `fails a request answered with the wrong kind of message`() {
         val controller = started()
 
-        controller.receive(Settings(1, CameraSettings(0.0, WhiteBalance.AUTO, 1.0)))
+        controller.receive(Settings(1, CameraSettings(0.0, WhiteBalance.AUTO, 1.0, ExposureMode.AUTO, 8000, 1.0)))
 
         assertEquals(ModeState.Unknown, state.mode)
         assertEquals(Notice(NoticeKind.MODE_FAILED, "unexpected settings"), state.notice)

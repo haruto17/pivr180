@@ -5,6 +5,7 @@ import io.github.haruto17.pivr180.protocol.CameraSettings
 import io.github.haruto17.pivr180.protocol.CaptureMode
 import io.github.haruto17.pivr180.protocol.ErrorCode
 import io.github.haruto17.pivr180.protocol.ErrorMessage
+import io.github.haruto17.pivr180.protocol.ExposureMode
 import io.github.haruto17.pivr180.protocol.GetSettings
 import io.github.haruto17.pivr180.protocol.Mode
 import io.github.haruto17.pivr180.protocol.Ok
@@ -16,10 +17,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-private val DEFAULTS = CameraSettings(0.0, WhiteBalance.AUTO, 1.0)
-private val BRIGHTER = CameraSettings(0.5, WhiteBalance.AUTO, 1.0)
-private val BRIGHTEST = CameraSettings(1.5, WhiteBalance.AUTO, 1.0)
-private val CLOUDY = CameraSettings(0.0, WhiteBalance.CLOUDY, 1.2)
+private val DEFAULTS = CameraSettings(0.0, WhiteBalance.AUTO, 1.0, ExposureMode.AUTO, 8000, 1.0)
+private val BRIGHTER = CameraSettings(0.5, WhiteBalance.AUTO, 1.0, ExposureMode.AUTO, 8000, 1.0)
+private val BRIGHTEST = CameraSettings(1.5, WhiteBalance.AUTO, 1.0, ExposureMode.AUTO, 8000, 1.0)
+private val CLOUDY = CameraSettings(0.0, WhiteBalance.CLOUDY, 1.2, ExposureMode.AUTO, 8000, 1.0)
 
 class CaptureControllerSettingsTest {
     private val deadlines = ManualDeadlineScheduler()
@@ -125,6 +126,19 @@ class CaptureControllerSettingsTest {
         controller.receive(Settings(set.id, BRIGHTER))
 
         assertEquals(SettingsState.Loaded(BRIGHTER, result = SaveResult.Saved), settings)
+    }
+
+    @Test
+    fun `sends a switch to manual exposure with its shutter speed and gain`() {
+        val controller = loaded()
+        val manual = DEFAULTS.copy(exposureMode = ExposureMode.MANUAL, exposureTimeUs = 4000, analogueGain = 2.0)
+
+        controller.changeSettings(manual)
+        val set = sentOnly<SetSettings>()
+        controller.receive(Settings(set.id, manual))
+
+        assertEquals(manual, set.settings)
+        assertEquals(SettingsState.Loaded(manual, result = SaveResult.Saved), settings)
     }
 
     @Test

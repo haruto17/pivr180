@@ -385,12 +385,19 @@ def test_settings_are_applied_to_both_cameras_and_read_back(rig: Rig):
     session.on_frame(json_frame(example("get_settings")))
     read = json.loads(rig.wait_for_answer("settings", 3).payload)
 
-    expected = {"exposure_value": -0.5, "white_balance": "daylight", "contrast": 1.2}
+    expected = example("set_settings")["settings"]
     assert applied["settings"] == expected
     assert read["settings"] == expected
-    controls = {"ExposureValue": -0.5, "AwbMode": 5, "Contrast": 1.2}
-    assert rig.left.controls == controls
-    assert rig.right.controls == controls
+    controls = {
+        "ExposureValue": -0.5,
+        "AwbMode": 5,
+        "Contrast": 1.2,
+        "AeEnable": False,
+        "ExposureTime": 4_000,
+        "AnalogueGain": 2.0,
+    }
+    assert rig.left.controls == {**controls, "AwbEnable": True}
+    assert rig.right.controls == {**controls, "AwbEnable": False}
 
 
 def test_settings_set_from_the_app_are_saved_for_the_next_start(
@@ -403,8 +410,8 @@ def test_settings_set_from_the_app_are_saved_for_the_next_start(
     session.on_frame(json_frame(example("set_settings")))
     rig.wait_for_answer("settings", 4)
 
-    assert file.load() == CameraSettings(
-        exposure_value=-0.5, white_balance="daylight", contrast=1.2
+    assert file.load() == CameraSettings.model_validate(
+        example("set_settings")["settings"]
     )
 
 

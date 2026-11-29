@@ -17,12 +17,35 @@ from pivr180_device.camera_settings import (
     CamerasNotReadyError,
     SettingsFile,
 )
-from pivr180_device.exposure import ExposureSettings, ExposureSync
+from pivr180_device.exposure import ExposureSettings, ExposureSync, ManualExposure
 from pivr180_device.slot import CameraSlot, LiveCameras
 
-DEFAULTS = {"exposure_value": 0.0, "white_balance": "auto", "contrast": 1.0}
-CHANGED = {"exposure_value": -1.5, "white_balance": "daylight", "contrast": 1.2}
-CHANGED_CONTROLS = {"ExposureValue": -1.5, "AwbMode": 5, "Contrast": 1.2}
+DEFAULTS = {
+    "exposure_value": 0.0,
+    "white_balance": "auto",
+    "contrast": 1.0,
+    "exposure_mode": "auto",
+    "exposure_time_us": 8_000,
+    "analogue_gain": 1.0,
+}
+CHANGED = {
+    "exposure_value": -1.5,
+    "white_balance": "daylight",
+    "contrast": 1.2,
+    "exposure_mode": "manual",
+    "exposure_time_us": 4_000,
+    "analogue_gain": 2.0,
+}
+CHANGED_CONTROLS = {
+    "ExposureValue": -1.5,
+    "AwbMode": 5,
+    "Contrast": 1.2,
+    "AeEnable": False,
+    "ExposureTime": 4_000,
+    "AnalogueGain": 2.0,
+}
+CHANGED_LEFT_CONTROLS = {**CHANGED_CONTROLS, "AwbEnable": True}
+CHANGED_RIGHT_CONTROLS = {**CHANGED_CONTROLS, "AwbEnable": False}
 
 
 def make_frame() -> FakeFrame:
@@ -86,6 +109,16 @@ def test_settings_convert_to_libcamera_controls(white_balance: str, awb_mode: in
     }
 
 
+def test_manual_exposure_is_given_only_in_manual_mode():
+    manual = CameraSettings.model_validate(CHANGED)
+    auto = CameraSettings.model_validate({**CHANGED, "exposure_mode": "auto"})
+
+    assert manual.manual_exposure() == ManualExposure(
+        exposure_time_us=4_000, analogue_gain=2.0
+    )
+    assert auto.manual_exposure() is None
+
+
 def test_control_starts_with_the_defaults(control: CameraSettingsControl):
     assert control.current.model_dump() == DEFAULTS
 
@@ -100,8 +133,8 @@ def test_apply_sets_the_settings_on_both_cameras(
 
     assert applied.model_dump() == CHANGED
     assert control.current.model_dump() == CHANGED
-    assert left.controls == CHANGED_CONTROLS
-    assert right.controls == CHANGED_CONTROLS
+    assert left.controls == CHANGED_LEFT_CONTROLS
+    assert right.controls == CHANGED_RIGHT_CONTROLS
 
 
 @pytest.mark.parametrize(
@@ -115,6 +148,11 @@ def test_apply_sets_the_settings_on_both_cameras(
         {**CHANGED, "contrast": 2.1},
         {"exposure_value": -1.5, "white_balance": "daylight"},
         {**CHANGED, "saturation": 1.0},
+        {**CHANGED, "exposure_mode": "shutter_priority"},
+        {**CHANGED, "exposure_time_us": 99},
+        {**CHANGED, "exposure_time_us": 66_668},
+        {**CHANGED, "analogue_gain": 0.9},
+        {**CHANGED, "analogue_gain": 16.1},
     ],
 )
 def test_settings_reject_invalid_values(body: dict[str, Any]):
@@ -269,6 +307,7 @@ def test_loading_a_missing_file_gives_the_defaults_without_a_warning(
         json.dumps({**CHANGED, "contrast": -0.1}).encode(),
         json.dumps({"exposure_value": -1.5, "white_balance": "daylight"}).encode(),
         json.dumps({**CHANGED, "saturation": 1.0}).encode(),
+        json.dumps({**CHANGED, "exposure_time_us": 66_668}).encode(),
     ],
 )
 def test_loading_a_corrupt_file_gives_the_defaults_with_a_warning(
@@ -295,6 +334,25 @@ def test_loading_an_unreadable_file_gives_the_defaults_with_a_warning(
     assert settings == DEFAULT_SETTINGS
     assert [record.levelno for record in caplog.records] == [logging.WARNING]
     assert str(path) in caplog.text
+
+
+def test_loading_a_file_saved_before_manual_exposure_keeps_its_settings(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    path = tmp_path / "camera_settings.json"
+    write_settings(
+        path, {"exposure_value": -1.5, "white_balance": "daylight", "contrast": 1.2}
+    )
+
+    settings = SettingsFile(path).load()
+
+    assert settings.model_dump() == {
+        **DEFAULTS,
+        "exposure_value": -1.5,
+        "white_balance": "daylight",
+        "contrast": 1.2,
+    }
+    assert logging.WARNING not in [record.levelno for record in caplog.records]
 
 
 def test_control_starts_with_the_saved_settings(slot: CameraSlot, tmp_path: Path):
@@ -362,8 +420,8 @@ def test_a_failed_save_is_logged_and_keeps_the_settings_applied(
 
     assert applied.model_dump() == CHANGED
     assert control.current.model_dump() == CHANGED
-    assert left.controls == CHANGED_CONTROLS
-    assert right.controls == CHANGED_CONTROLS
+    assert left.controls == CHANGED_LEFT_CONTROLS
+    assert right.controls == CHANGED_RIGHT_CONTROLS
     assert [record.levelno for record in caplog.records] == [logging.ERROR]
     assert str(path) in caplog.text
 
@@ -379,9 +437,24 @@ def test_restore_applies_the_saved_settings_to_both_cameras(
 
     CameraSettingsControl(slot, file).restore()
 
-    assert left.controls == CHANGED_CONTROLS
-    assert right.controls == CHANGED_CONTROLS
+    assert left.controls == CHANGED_LEFT_CONTROLS
+    assert right.controls == CHANGED_RIGHT_CONTROLS
     assert file.saved == []
+
+
+def test_switching_back_to_auto_exposure_resumes_left_auto_exposure(
+    slot: CameraSlot, attached: tuple[LiveCameras, FakeCamera, FakeCamera]
+):
+    _, left, right = attached
+    control = CameraSettingsControl(slot)
+
+    control.apply(CameraSettings.model_validate(CHANGED))
+    control.apply(CameraSettings.model_validate({**CHANGED, "exposure_mode": "auto"}))
+
+    assert left.controls["AeEnable"] is True
+    assert left.controls["AwbEnable"] is True
+    assert right.controls["AeEnable"] is False
+    assert right.controls["AwbEnable"] is False
 
 
 def test_restore_leaves_the_cameras_alone_with_the_defaults(

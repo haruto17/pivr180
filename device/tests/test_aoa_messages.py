@@ -44,8 +44,33 @@ def test_parses_settings_into_camera_settings():
     )
 
     assert request.fields["settings"] == CameraSettings(
-        exposure_value=-0.5, white_balance="daylight", contrast=1.2
+        exposure_value=-0.5,
+        white_balance="daylight",
+        contrast=1.2,
+        exposure_mode="manual",
+        exposure_time_us=4_000,
+        analogue_gain=2.0,
     )
+
+
+@pytest.mark.parametrize(
+    ("exposure_time_us", "analogue_gain"), [(100, 1), (66_667, 16), (4_000, 1.25)]
+)
+def test_accepts_manual_exposure_within_the_limits(
+    exposure_time_us: int, analogue_gain: float
+):
+    settings = {
+        **SETTINGS,
+        "exposure_time_us": exposure_time_us,
+        "analogue_gain": analogue_gain,
+    }
+
+    request = parse_request(
+        encode({"type": "set_settings", "id": 4, "settings": settings})
+    )
+
+    assert request.fields["settings"].exposure_time_us == exposure_time_us
+    assert request.fields["settings"].analogue_gain == analogue_gain
 
 
 @pytest.mark.parametrize("request_id", [0, 2**31 - 1])
@@ -78,7 +103,14 @@ def test_rejects_frames_without_a_readable_id(payload: bytes, reason: str):
     assert raised.value.request_id is None
 
 
-SETTINGS = {"exposure_value": 0.0, "white_balance": "auto", "contrast": 1.0}
+SETTINGS = {
+    "exposure_value": 0.0,
+    "white_balance": "auto",
+    "contrast": 1.0,
+    "exposure_mode": "manual",
+    "exposure_time_us": 8_000,
+    "analogue_gain": 1.0,
+}
 
 
 @pytest.mark.parametrize(
@@ -144,6 +176,56 @@ SETTINGS = {"exposure_value": 0.0, "white_balance": "auto", "contrast": 1.0}
             },
             "white_balance",
             id="unknown_white_balance",
+        ),
+        pytest.param(
+            {
+                "type": "set_settings",
+                "id": 4,
+                "settings": {
+                    "exposure_value": 0.0,
+                    "white_balance": "auto",
+                    "contrast": 1.0,
+                },
+            },
+            "set_settings.settings needs exposure_mode, exposure_time_us, "
+            "analogue_gain",
+            id="settings_without_manual_exposure",
+        ),
+        pytest.param(
+            {
+                "type": "set_settings",
+                "id": 4,
+                "settings": {**SETTINGS, "exposure_mode": "shutter_priority"},
+            },
+            "exposure_mode",
+            id="unknown_exposure_mode",
+        ),
+        pytest.param(
+            {
+                "type": "set_settings",
+                "id": 4,
+                "settings": {**SETTINGS, "exposure_time_us": 66_668},
+            },
+            "exposure_time_us",
+            id="exposure_time_above_max",
+        ),
+        pytest.param(
+            {
+                "type": "set_settings",
+                "id": 4,
+                "settings": {**SETTINGS, "exposure_time_us": 4_000.5},
+            },
+            "exposure_time_us",
+            id="fractional_exposure_time",
+        ),
+        pytest.param(
+            {
+                "type": "set_settings",
+                "id": 4,
+                "settings": {**SETTINGS, "analogue_gain": 200},
+            },
+            "analogue_gain",
+            id="iso_instead_of_gain",
         ),
         pytest.param(
             {"type": "set_settings", "id": 4, "settings": {**SETTINGS, "iso": 100}},

@@ -344,10 +344,17 @@
       "description": "Applied identically to both cameras.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["exposure_value", "white_balance", "contrast"],
+      "required": [
+        "exposure_value",
+        "white_balance",
+        "contrast",
+        "exposure_mode",
+        "exposure_time_us",
+        "analogue_gain"
+      ],
       "properties": {
         "exposure_value": {
-          "description": "libcamera ExposureValue (exposure compensation) in stops.",
+          "description": "libcamera ExposureValue (exposure compensation) in stops. No effect while exposure_mode is manual.",
           "type": "number",
           "minimum": -2,
           "maximum": 2
@@ -369,6 +376,22 @@
           "type": "number",
           "minimum": 0,
           "maximum": 2
+        },
+        "exposure_mode": {
+          "description": "auto runs AE on left and copies its exposure to right; manual sets exposure_time_us and analogue_gain on both cameras.",
+          "enum": ["auto", "manual"]
+        },
+        "exposure_time_us": {
+          "description": "libcamera ExposureTime (shutter speed) in microseconds while exposure_mode is manual; kept while auto. At most 1/15 s so that it fits the 10 fps frames that keep left and right in sync.",
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 66667
+        },
+        "analogue_gain": {
+          "description": "libcamera AnalogueGain while exposure_mode is manual; kept while auto. 1 corresponds to ISO 100.",
+          "type": "number",
+          "minimum": 1,
+          "maximum": 16
         }
       }
     }

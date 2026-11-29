@@ -33,6 +33,7 @@ import io.github.haruto17.pivr180.capture.SaveResult
 import io.github.haruto17.pivr180.capture.SettingsState
 import io.github.haruto17.pivr180.capture.UnavailableReason
 import io.github.haruto17.pivr180.protocol.CameraSettings
+import io.github.haruto17.pivr180.protocol.ExposureMode
 import io.github.haruto17.pivr180.protocol.WhiteBalance
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -89,11 +90,28 @@ private fun SettingsControls(
     settings: CameraSettings,
     onChange: (CameraSettings) -> Unit,
 ) {
+    val manual = settings.exposureMode == ExposureMode.MANUAL
+    ExposureModePicker(settings.exposureMode) { onChange(settings.copy(exposureMode = it)) }
+    IndexSlider(
+        label = R.string.settings_shutter_speed,
+        stepTexts = ExposureSteps.exposureTimesUs.map(ExposureSteps::shutterLabel),
+        currentText = ExposureSteps.shutterLabel(settings.exposureTimeUs),
+        index = ExposureSteps.nearestExposureTimeIndex(settings.exposureTimeUs),
+        enabled = manual,
+    ) { onChange(settings.copy(exposureTimeUs = ExposureSteps.exposureTimesUs[it])) }
+    IndexSlider(
+        label = R.string.settings_iso,
+        stepTexts = ExposureSteps.isoSpeeds.map(Int::toString),
+        currentText = ExposureSteps.iso(settings.analogueGain).toString(),
+        index = ExposureSteps.nearestAnalogueGainIndex(settings.analogueGain),
+        enabled = manual,
+    ) { onChange(settings.copy(analogueGain = ExposureSteps.analogueGains[it])) }
     SteppedSlider(
         label = R.string.settings_exposure_value,
         format = "%+.1f",
         value = settings.exposureValue,
         range = EXPOSURE_VALUE_MIN..EXPOSURE_VALUE_MAX,
+        enabled = !manual,
     ) { onChange(settings.copy(exposureValue = it)) }
     WhiteBalancePicker(settings.whiteBalance) { onChange(settings.copy(whiteBalance = it)) }
     SteppedSlider(
@@ -110,6 +128,7 @@ private fun SteppedSlider(
     format: String,
     value: Double,
     range: ClosedFloatingPointRange<Float>,
+    enabled: Boolean = true,
     onChange: (Double) -> Unit,
 ) {
     // Not sent on every move: each set_settings makes the Pi apply the controls and save them to its SD card.
@@ -126,9 +145,70 @@ private fun SteppedSlider(
             },
             valueRange = range,
             steps = ((range.endInclusive - range.start) * STEPS_PER_UNIT).roundToInt() - 1,
+            enabled = enabled,
         )
     }
 }
+
+@Composable
+private fun IndexSlider(
+    @StringRes label: Int,
+    stepTexts: List<String>,
+    currentText: String,
+    index: Int,
+    enabled: Boolean,
+    onChange: (Int) -> Unit,
+) {
+    // Not sent on every move, for the same reason as SteppedSlider.
+    var dragging by remember { mutableStateOf<Float?>(null) }
+    val shown = dragging?.let { stepTexts[it.roundToInt()] } ?: currentText
+    Column {
+        Text(stringResource(label, shown), style = MaterialTheme.typography.titleMedium)
+        Slider(
+            value = dragging ?: index.toFloat(),
+            onValueChange = { dragging = it },
+            onValueChangeFinished = {
+                dragging?.let { onChange(it.roundToInt()) }
+                dragging = null
+            },
+            valueRange = 0f..stepTexts.lastIndex.toFloat(),
+            steps = stepTexts.size - 2,
+            enabled = enabled,
+        )
+    }
+}
+
+@Composable
+private fun ExposureModePicker(
+    selected: ExposureMode,
+    onSelect: (ExposureMode) -> Unit,
+) {
+    Column(modifier = Modifier.selectableGroup()) {
+        Text(stringResource(R.string.settings_exposure_mode), style = MaterialTheme.typography.titleMedium)
+        ExposureMode.entries.forEach { mode ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .selectable(
+                            selected = mode == selected,
+                            onClick = { onSelect(mode) },
+                            role = Role.RadioButton,
+                        ),
+            ) {
+                RadioButton(selected = mode == selected, onClick = null)
+                Text(stringResource(exposureModeText(mode)), modifier = Modifier.padding(start = 8.dp))
+            }
+        }
+    }
+}
+
+private fun exposureModeText(mode: ExposureMode): Int =
+    when (mode) {
+        ExposureMode.AUTO -> R.string.exposure_mode_auto
+        ExposureMode.MANUAL -> R.string.exposure_mode_manual
+    }
 
 private fun toStep(value: Float): Double = (value * STEPS_PER_UNIT).roundToInt().toDouble() / STEPS_PER_UNIT
 
@@ -194,7 +274,7 @@ private fun SettingsScreenPreview() {
         SettingsScreen(
             state =
                 SettingsState.Loaded(
-                    CameraSettings(0.5, WhiteBalance.DAYLIGHT, 1.2),
+                    CameraSettings(0.5, WhiteBalance.DAYLIGHT, 1.2, ExposureMode.MANUAL, 4000, 2.0),
                     result = SaveResult.Failed("cameras_not_ready: cameras are not ready"),
                 ),
             onLoad = {},

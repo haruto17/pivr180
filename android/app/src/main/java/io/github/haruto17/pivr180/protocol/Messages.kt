@@ -4,7 +4,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
-const val PROTOCOL_VERSION = 2
+const val PROTOCOL_VERSION = 3
 
 val protocolJson = Json
 
@@ -153,6 +153,9 @@ data class CameraSettings(
     @SerialName("exposure_value") val exposureValue: Double,
     @SerialName("white_balance") val whiteBalance: WhiteBalance,
     val contrast: Double,
+    @SerialName("exposure_mode") val exposureMode: ExposureMode,
+    @SerialName("exposure_time_us") val exposureTimeUs: Int,
+    @SerialName("analogue_gain") val analogueGain: Double,
 )
 
 @Serializable
@@ -205,6 +208,15 @@ enum class WhiteBalance {
 
     @SerialName("cloudy")
     CLOUDY,
+}
+
+@Serializable
+enum class ExposureMode {
+    @SerialName("auto")
+    AUTO,
+
+    @SerialName("manual")
+    MANUAL,
 }
 
 @Serializable

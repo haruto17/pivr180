@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from pivr180_device.camera.base import Controls
+from pivr180_device.exposure import ManualExposure
 from pivr180_device.slot import CameraSlot
 
 logger = logging.getLogger(__name__)
@@ -23,6 +24,8 @@ WhiteBalance = Literal[
     "daylight",
     "cloudy",
 ]
+
+ExposureMode = Literal["auto", "manual"]
 
 # Not libcamera.controls.AwbModeEnum: libcamera is installed only on the Pi, and
 # these are the values its control_ids_core.yaml assigns to AwbMode.
@@ -43,12 +46,23 @@ class CameraSettings(BaseModel):
     exposure_value: float = Field(ge=-2.0, le=2.0)
     white_balance: WhiteBalance
     contrast: float = Field(ge=0.0, le=2.0)
+    # Not required: settings files saved before manual exposure lack these.
+    exposure_mode: ExposureMode = "auto"
+    exposure_time_us: int = Field(default=8_000, ge=100, le=66_667)
+    analogue_gain: float = Field(default=1.0, ge=1.0, le=16.0)
 
     def to_controls(self) -> Controls:
         return Controls(
             ExposureValue=self.exposure_value,
             AwbMode=AWB_MODES[self.white_balance],
             Contrast=self.contrast,
+        )
+
+    def manual_exposure(self) -> ManualExposure | None:
+        if self.exposure_mode == "auto":
+            return None
+        return ManualExposure(
+            exposure_time_us=self.exposure_time_us, analogue_gain=self.analogue_gain
         )
 
 
@@ -132,7 +146,9 @@ class CameraSettingsControl:
             with self._slot.borrow() as cameras:
                 if cameras is None:
                     raise CamerasNotReadyError("cameras are not ready")
-                cameras.exposure.apply_controls(settings.to_controls())
+                cameras.exposure.apply_controls(
+                    settings.to_controls(), settings.manual_exposure()
+                )
                 changed = settings != self._current
                 self._current = settings
             if changed:
@@ -149,7 +165,9 @@ class CameraSettingsControl:
             with self._slot.borrow() as cameras:
                 if cameras is None:
                     raise CamerasNotReadyError("cameras are not ready")
-                cameras.exposure.apply_controls(settings.to_controls())
+                cameras.exposure.apply_controls(
+                    settings.to_controls(), settings.manual_exposure()
+                )
         logger.info("restored camera settings %s", settings.model_dump())
 
     def _save(self, settings: CameraSettings) -> None:
