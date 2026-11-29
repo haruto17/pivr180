@@ -49,7 +49,7 @@ class MainActivity : ComponentActivity() {
                     }
 
                     is AppScreen.Capture -> {
-                        MainScreen { destination, navigate ->
+                        MainScreen { destination, landscape, navigate ->
                             when (destination) {
                                 Destination.CAMERA -> {
                                     DisposableEffect(Unit) {
