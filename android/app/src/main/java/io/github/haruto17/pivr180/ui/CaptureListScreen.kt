@@ -102,6 +102,7 @@ fun CaptureListScreen(
     }
 
     BackHandler(enabled = landscape && !selecting, onBack = onBack)
+    BackHandler(enabled = selecting, onBack = ::stopSelecting)
 
     Column(modifier = Modifier.fillMaxSize()) {
         GalleryHeader(
