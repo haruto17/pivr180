@@ -29,8 +29,6 @@ from pivr180_device.app import (
     stdin_triggers,
 )
 from pivr180_device.app import main as capture_main
-from pivr180_device.atoms3.fake import FakeClock, FakeSerialLink
-from pivr180_device.atoms3.pyserial import DEFAULT_PORT
 from pivr180_device.camera import CameraPair, Controls, FrameMetadata
 from pivr180_device.camera.fake import FakeCamera, FakeFrame
 from pivr180_device.camera_settings import CameraSettingsControl, SettingsFile
@@ -603,10 +601,21 @@ def test_waits_for_both_cameras_to_sync_before_preview(
     assert not right.started
 
 
+class StatusRecorder(StatusBoard):
+    def __init__(self, storage: CaptureStorage) -> None:
+        super().__init__(storage, measure_free_bytes=lambda path: 1)
+        self.statuses: list[Status] = []
+
+    def show(self, status: Status, error_message: str | None = None) -> None:
+        self.statuses.append(status)
+        super().show(status, error_message)
+
+
 def test_shows_idle_when_ready_and_capturing_while_shooting(
     pair: CameraPair, left: AutoCamera, storage: CaptureStorage
 ):
-    statuses: list[Status] = []
+    board = StatusRecorder(storage)
+    statuses = board.statuses
     shown_before_trigger: list[list[Status]] = []
     shown_while_capturing: list[Status] = []
     capture_frame = left.capture_frame
@@ -622,7 +631,7 @@ def test_shows_idle_when_ready_and_capturing_while_shooting(
         yield
         yield
 
-    run(pair, storage, triggers(), statuses.append)
+    run(pair, storage, triggers(), board=board)
 
     assert shown_before_trigger == [[Status.IDLE]]
     assert statuses == [
@@ -640,9 +649,10 @@ def test_shows_an_error_after_a_failed_capture_until_the_next_shot(
     pair: CameraPair, left: AutoCamera, storage: CaptureStorage
 ):
     left.failing_captures = 1
-    statuses: list[Status] = []
+    board = StatusRecorder(storage)
+    statuses = board.statuses
 
-    run(pair, storage, [None, None], statuses.append)
+    run(pair, storage, [None, None], board=board)
 
     assert statuses == [
         Status.IDLE,
@@ -658,10 +668,11 @@ def test_shows_nothing_when_the_cameras_fail_to_sync_before_ready(
     pair: CameraPair, right: AutoCamera, storage: CaptureStorage
 ):
     right.metadata_error = TimeoutError("cameras did not synchronise")
-    statuses: list[Status] = []
+    board = StatusRecorder(storage)
+    statuses = board.statuses
 
     with pytest.raises(TimeoutError):
-        run(pair, storage, [None], statuses.append)
+        run(pair, storage, [None], board=board)
 
     assert statuses == []
 
@@ -669,7 +680,8 @@ def test_shows_nothing_when_the_cameras_fail_to_sync_before_ready(
 def test_shows_an_error_as_soon_as_the_preview_sync_dies(
     pair: CameraPair, left: AutoCamera, storage: CaptureStorage
 ):
-    statuses: list[Status] = []
+    board = StatusRecorder(storage)
+    statuses = board.statuses
     shown_before_trigger: list[Status] = []
 
     def triggers() -> Iterator[None]:
@@ -679,7 +691,7 @@ def test_shows_an_error_as_soon_as_the_preview_sync_dies(
         yield
 
     with pytest.raises(RuntimeError, match="exposure preview stopped on error"):
-        run(pair, storage, triggers(), statuses.append)
+        run(pair, storage, triggers(), board=board)
 
     assert shown_before_trigger == [Status.ERROR]
     assert statuses == [Status.IDLE, Status.ERROR]
@@ -691,7 +703,8 @@ def test_keeps_the_error_when_the_preview_sync_dies_before_ready_shows_idle(
     storage: CaptureStorage,
     caplog: pytest.LogCaptureFixture,
 ):
-    statuses: list[Status] = []
+    board = StatusRecorder(storage)
+    statuses = board.statuses
     shown_before_trigger: list[Status] = []
 
     class BreakPreviewOnReady(logging.Handler):
@@ -712,7 +725,7 @@ def test_keeps_the_error_when_the_preview_sync_dies_before_ready_shows_idle(
             caplog.at_level(logging.INFO, logger="pivr180_device.app"),
             pytest.raises(RuntimeError, match="exposure preview stopped on error"),
         ):
-            run(pair, storage, triggers(), statuses.append)
+            run(pair, storage, triggers(), board=board)
     finally:
         app_logger.removeHandler(handler)
 
@@ -723,7 +736,8 @@ def test_keeps_the_error_when_the_preview_sync_dies_before_ready_shows_idle(
 def test_keeps_the_error_when_the_preview_sync_dies_after_a_shot(
     pair: CameraPair, left: AutoCamera, storage: CaptureStorage
 ):
-    statuses: list[Status] = []
+    board = StatusRecorder(storage)
+    statuses = board.statuses
     capture_frame = left.capture_frame
     shown_after_shot: list[Status] = []
 
@@ -741,7 +755,7 @@ def test_keeps_the_error_when_the_preview_sync_dies_after_a_shot(
         yield
 
     with pytest.raises(RuntimeError, match="exposure preview stopped on error"):
-        run(pair, storage, triggers(), statuses.append)
+        run(pair, storage, triggers(), board=board)
 
     assert shown_after_shot == [Status.ERROR]
     assert len(captures(storage)) == 1
@@ -897,9 +911,7 @@ def test_main_defaults_to_cameras_0_and_1():
         raise RuntimeError("camera index 1 not found; 1 camera(s) attached")
         yield
 
-    rig = ButtonRig()
-
-    assert main([], open_pair=open_pair, open_link=rig.open_link) == EXIT_ERROR
+    assert main([], open_pair=open_pair) == EXIT_ERROR
     assert opened == [(0, 1)]
 
 
@@ -953,17 +965,6 @@ def test_main_releases_cameras_on_ctrl_c(
     assert preview_threads() == []
 
 
-class ButtonRig:
-    def __init__(self, *script: tuple[float, str | OSError]) -> None:
-        self.clock = FakeClock()
-        self.link = FakeSerialLink(self.clock, script)
-        self.opened_ports: list[str] = []
-
-    def open_link(self, port: str) -> FakeSerialLink:
-        self.opened_ports.append(port)
-        return self.link
-
-
 class ShutdownRecorder:
     def __init__(self, *observed: Callable[[], object]) -> None:
         self._observed = observed
@@ -976,319 +977,35 @@ class ShutdownRecorder:
             raise self.error
 
 
-def button_main(
-    argv: list[str],
-    open_pair: OpenPairRecorder,
-    rig: ButtonRig,
-    shutdown: ShutdownRecorder,
-) -> int:
-    return main(
-        argv,
-        open_pair=open_pair,
-        open_link=rig.open_link,
-        shutdown=shutdown,
-        clock=rig.clock,
-        sleep=rig.clock.sleep,
-    )
-
-
-def test_main_shoots_on_each_button_press_and_powers_off_on_a_3_s_hold(
-    pair: CameraPair,
-    left: AutoCamera,
-    right: AutoCamera,
-    tmp_path: Path,
-    meta_validator,
-):
-    open_pair = OpenPairRecorder(pair)
-    root = tmp_path / "captures"
-    rig = ButtonRig(
-        (0.0, "press"),
-        (0.5, "release"),
-        (1.0, "press\r"),
-        (1.5, "release\r"),
-        (2.0, "press"),
-        (60.0, "release"),
-    )
-    shutdown = ShutdownRecorder(
-        lambda: open_pair.closed,
-        lambda: rig.link.closed,
-        lambda: left.started or right.started,
-        lambda: preview_threads(),
-        lambda: len(list(root.iterdir())),
-    )
-
-    code = button_main(["--captures-dir", str(root)], open_pair, rig, shutdown)
-
-    assert code == EXIT_OK
-    assert rig.opened_ports == [DEFAULT_PORT]
-    assert shutdown.calls == [(True, True, False, [], 2)]
-    assert rig.clock.now == 5.0
-    assert rig.link.written[0] == (0.0, "idle")
-    assert all(at < 5.0 for at, _ in rig.link.written)
-    for directory in sorted(root.iterdir()):
-        meta_validator.validate(
-            json.loads((directory / "meta.json").read_text(encoding="utf-8"))
-        )
-
-
-def test_main_powers_off_on_a_hold_made_while_a_capture_blocks(
-    pair: CameraPair, left: AutoCamera, right: AutoCamera, tmp_path: Path
-):
-    open_pair = OpenPairRecorder(pair)
-    root = tmp_path / "captures"
-    rig = ButtonRig(
-        (0.0, "press"),
-        (0.5, "release"),
-        (1.0, "press"),
-        (4.5, "release"),
-    )
-    capture_frame = left.capture_frame
-    hold_seen: list[bool] = []
-
-    def slow_capture_frame() -> FakeFrame:
-        if not hold_seen:
-            hold_seen.append(wait_for(lambda: rig.clock.now >= 4.0))
-        return capture_frame()
-
-    left.capture_frame = slow_capture_frame
-    shutdown = ShutdownRecorder(
-        lambda: open_pair.closed,
-        lambda: rig.link.closed,
-        lambda: left.started or right.started,
-        lambda: len(list(root.iterdir())),
-    )
-
-    code = button_main(["--captures-dir", str(root)], open_pair, rig, shutdown)
-
-    assert code == EXIT_OK
-    assert hold_seen == [True]
-    assert shutdown.calls == [(True, True, False, 1)]
-
-
-def test_main_powers_off_when_a_capture_fails_after_a_hold_made_during_it(
-    pair: CameraPair,
-    left: AutoCamera,
-    right: AutoCamera,
-    tmp_path: Path,
-    caplog: pytest.LogCaptureFixture,
-):
-    open_pair = OpenPairRecorder(pair)
-    root = tmp_path / "captures"
-    rig = ButtonRig(
-        (0.0, "press"),
-        (0.5, "release"),
-        (1.0, "press"),
-        (4.5, "release"),
-    )
-    capture_frame = left.capture_frame
-
-    def capture_frame_then_reject_resume() -> FakeFrame:
-        if right.rejected_controls is None:
-            assert wait_for(lambda: rig.clock.now >= 4.0)
-            right.rejected_controls = Controls(AeEnable=False, AwbEnable=False)
-        return capture_frame()
-
-    left.capture_frame = capture_frame_then_reject_resume
-    shutdown = ShutdownRecorder(
-        lambda: open_pair.closed,
-        lambda: rig.link.closed,
-        lambda: left.started or right.started,
-        lambda: preview_threads(),
-    )
-
-    with caplog.at_level(logging.ERROR, logger="pivr180_device.app"):
-        code = button_main(["--captures-dir", str(root)], open_pair, rig, shutdown)
-
-    assert code == EXIT_ERROR
-    assert shutdown.calls == [(True, True, False, [])]
-    [failure] = caplog.records
-    assert "stopped on error" in failure.getMessage()
-    assert "camera right rejected" in str(failure.exc_info[1])
-
-
-def test_main_opens_the_given_button_port(pair: CameraPair, tmp_path: Path):
-    rig = ButtonRig((0.0, "press"), (9.0, "release"))
-    shutdown = ShutdownRecorder()
-
-    code = button_main(
-        [
-            "--captures-dir",
-            str(tmp_path / "captures"),
-            "--button-port",
-            "/dev/serial/by-id/usb-Espressif_x-if00",
-        ],
-        OpenPairRecorder(pair),
-        rig,
-        shutdown,
-    )
-
-    assert code == EXIT_OK
-    assert rig.opened_ports == ["/dev/serial/by-id/usb-Espressif_x-if00"]
-    assert len(shutdown.calls) == 1
-
-
-def test_main_reports_a_failed_power_off(
-    pair: CameraPair, tmp_path: Path, caplog: pytest.LogCaptureFixture
-):
-    rig = ButtonRig((0.0, "press"), (9.0, "release"))
-    shutdown = ShutdownRecorder()
-    shutdown.error = RuntimeError("Interactive authentication required.")
-
-    with caplog.at_level(logging.ERROR, logger="pivr180_device.app"):
-        code = button_main(
-            ["--captures-dir", str(tmp_path / "captures")],
-            OpenPairRecorder(pair),
-            rig,
-            shutdown,
-        )
-
-    assert code == EXIT_ERROR
-    assert len(shutdown.calls) == 1
-    [failure] = caplog.records
-    assert "failed to power off" in failure.getMessage()
-    assert failure.exc_info is not None
-
-
-def test_main_still_powers_off_when_releasing_the_cameras_fails(
-    pair: CameraPair, tmp_path: Path, caplog: pytest.LogCaptureFixture
-):
-    class FailingClosePair(OpenPairRecorder):
-        @contextmanager
-        def __call__(self, left_index: int, right_index: int) -> Iterator[CameraPair]:
-            yield self.pair
-            raise RuntimeError("camera close failed")
-
-    rig = ButtonRig((0.0, "press"), (9.0, "release"))
-    shutdown = ShutdownRecorder(lambda: rig.link.closed)
-
-    with caplog.at_level(logging.ERROR, logger="pivr180_device.app"):
-        code = button_main(
-            ["--captures-dir", str(tmp_path / "captures")],
-            FailingClosePair(pair),
-            rig,
-            shutdown,
-        )
-
-    assert code == EXIT_ERROR
-    assert shutdown.calls == [(True,)]
-    assert any("stopped on error" in r.getMessage() for r in caplog.records)
-
-
 def test_main_does_not_power_off_when_the_cameras_fail_to_start(
     pair: CameraPair, left: AutoCamera, tmp_path: Path
 ):
-    rig = ButtonRig((0.0, "press"), (9.0, "release"))
     shutdown = ShutdownRecorder()
     left.metadata_error = TimeoutError("cameras did not synchronise")
 
-    code = button_main(
-        ["--captures-dir", str(tmp_path / "captures")],
-        OpenPairRecorder(pair),
-        rig,
-        shutdown,
-    )
-
-    assert code == EXIT_ERROR
-    assert shutdown.calls == []
-    assert rig.link.written == [(0.0, "error")]
-    assert rig.link.closed
-
-
-def test_main_shows_an_error_when_the_cameras_cannot_be_opened(tmp_path: Path):
-    @contextmanager
-    def open_pair(left_index: int, right_index: int) -> Iterator[CameraPair]:
-        raise RuntimeError("camera index 1 not found; 1 camera(s) attached")
-        yield
-
-    rig = ButtonRig((0.0, "press"), (9.0, "release"))
-    shutdown = ShutdownRecorder()
-
     code = main(
         ["--captures-dir", str(tmp_path / "captures")],
-        open_pair=open_pair,
-        open_link=rig.open_link,
+        open_pair=OpenPairRecorder(pair),
         shutdown=shutdown,
-        clock=rig.clock,
-        sleep=rig.clock.sleep,
     )
 
     assert code == EXIT_ERROR
-    assert rig.opened_ports == [DEFAULT_PORT]
-    assert rig.link.written == [(0.0, "error")]
-    assert rig.link.closed
     assert shutdown.calls == []
 
 
-def test_main_shows_nothing_when_interrupted_before_ready(tmp_path: Path):
-    @contextmanager
-    def open_pair(left_index: int, right_index: int) -> Iterator[CameraPair]:
-        raise KeyboardInterrupt
-        yield
-
-    rig = ButtonRig()
-
-    code = main(
-        ["--captures-dir", str(tmp_path / "captures")],
-        open_pair=open_pair,
-        open_link=rig.open_link,
-        shutdown=ShutdownRecorder(),
-    )
-
-    assert code == EXIT_INTERRUPTED
-    assert rig.opened_ports == []
-
-
-def test_main_shows_an_error_before_releasing_the_button_link_on_a_fatal_error(
-    pair: CameraPair, left: AutoCamera, right: AutoCamera, tmp_path: Path
-):
-    rig = ButtonRig(
-        (0.0, "press"),
-        (0.5, "release"),
-        (1.0, lambda: wait_for(lambda: not left.started)),
-        (1e12, "hello"),
-    )
-    capture_frame = left.capture_frame
-
-    def capture_frame_then_reject_resume() -> FakeFrame:
-        right.rejected_controls = Controls(AeEnable=False, AwbEnable=False)
-        return capture_frame()
-
-    left.capture_frame = capture_frame_then_reject_resume
-    shutdown = ShutdownRecorder()
-
-    code = button_main(
-        ["--captures-dir", str(tmp_path / "captures")],
-        OpenPairRecorder(pair),
-        rig,
-        shutdown,
-    )
-
-    assert code == EXIT_ERROR
-    statuses = [status for _, status in rig.link.written]
-    changes = [s for i, s in enumerate(statuses) if i == 0 or s != statuses[i - 1]]
-    assert changes[0] == "idle"
-    assert changes[-1] == "error"
-    assert changes in (["idle", "error"], ["idle", "capturing", "error"])
-    assert rig.link.closed
-    assert shutdown.calls == []
-
-
-def test_main_with_stdin_shutter_never_opens_the_button_or_powers_off(
+def test_main_with_stdin_shutter_does_not_power_off_on_quit(
     pair: CameraPair, tmp_path: Path
 ):
-    rig = ButtonRig()
     shutdown = ShutdownRecorder()
 
     code = main(
         ["--shutter", "stdin", "--captures-dir", str(tmp_path / "captures")],
         open_pair=OpenPairRecorder(pair),
         stdin=io.StringIO("\nq\n"),
-        open_link=rig.open_link,
         shutdown=shutdown,
     )
 
     assert code == EXIT_OK
-    assert rig.opened_ports == []
     assert shutdown.calls == []
 
 
@@ -1324,13 +1041,17 @@ class Phone:
         self.bus = FakeUsbBus([], [fake_accessory((1, 3), self.port)])
         self.answers: list[str | None] = []
         self.shutdown_requested = threading.Event()
+        self.requests: list[ShutdownRequest] = []
         self._ids = itertools.count(HELLO["id"] + 1)
         self._greeted = False
 
-    def ask(self, request: dict[str, Any]) -> None:
+    def greet(self) -> None:
         if not self._greeted:
             self.port.feed(encode_frame(json_frame(HELLO)))
             self._greeted = True
+
+    def ask(self, request: dict[str, Any]) -> None:
+        self.greet()
         request_id = next(self._ids)
         self.port.feed(encode_frame(json_frame({**request, "id": request_id})))
         answers: list[str] = []
@@ -1352,21 +1073,56 @@ class Phone:
         # the ok is sent, and the callers rely on the request having been made.
         self.shutdown_requested.wait(timeout=5.0)
 
+    def shoot(self) -> None:
+        self.greet()
+        # Not sooner: previews come only once the cameras are ready to shoot.
+        self.port.wait_until(lambda written: ("PREVIEW", None) in aoa_answers(written))
+        self.ask({"type": "shutter"})
+
+    def hang_up(self) -> None:
+        for request in self.requests:
+            request.request()
+
 
 @pytest.fixture
 def phone(monkeypatch: pytest.MonkeyPatch) -> Phone:
     phone = Phone()
+    init = ShutdownRequest.__init__
     request = ShutdownRequest.request
+
+    def recording_init(self: ShutdownRequest) -> None:
+        init(self)
+        phone.requests.append(self)
 
     def recording_request(self: ShutdownRequest) -> None:
         request(self)
         phone.shutdown_requested.set()
 
+    monkeypatch.setattr(ShutdownRequest, "__init__", recording_init)
     monkeypatch.setattr(ShutdownRequest, "request", recording_request)
     return phone
 
 
-def test_main_powers_off_on_a_phone_request_after_releasing_cameras_and_button(
+def main_with_phone(
+    phone: Phone, talk: Callable[[], None], argv: list[str], **kwargs: Any
+) -> int:
+    def talking() -> None:
+        try:
+            talk()
+        finally:
+            # Not left to the talk alone: with the app's shutter only a shutdown
+            # request ends main, so a broken one would hang the test.
+            phone.hang_up()
+
+    thread = threading.Thread(target=talking)
+    thread.start()
+    try:
+        return main(argv, open_usb_bus=lambda: phone.bus, **kwargs)
+    finally:
+        thread.join()
+
+
+def test_main_shoots_and_powers_off_on_the_phone_s_requests_after_releasing_cameras(
     pair: CameraPair,
     left: AutoCamera,
     right: AutoCamera,
@@ -1375,34 +1131,67 @@ def test_main_powers_off_on_a_phone_request_after_releasing_cameras_and_button(
 ):
     open_pair = OpenPairRecorder(pair)
     root = tmp_path / "captures"
-    rig = ButtonRig(
-        (0.0, "press"),
-        (0.5, "release"),
-        (1.0, lambda: wait_for(lambda: len(saved(root)) == 1)),
-        (1.5, phone.shutdown),
-        (60.0, "hello"),
-    )
     shutdown = ShutdownRecorder(
         lambda: open_pair.closed,
-        lambda: rig.link.closed,
         lambda: left.started or right.started,
         lambda: preview_threads(),
+        lambda: aoa_link_threads(),
         lambda: len(saved(root)),
     )
 
-    code = main(
+    def talk() -> None:
+        phone.shoot()
+        assert wait_for(lambda: len(saved(root)) == 1)
+        phone.shutdown()
+
+    code = main_with_phone(
+        phone,
+        talk,
         ["--captures-dir", str(root)],
         open_pair=open_pair,
-        open_link=rig.open_link,
         shutdown=shutdown,
-        clock=rig.clock,
-        sleep=rig.clock.sleep,
-        open_usb_bus=lambda: phone.bus,
     )
 
     assert code == EXIT_OK
-    assert phone.answers == ["ok"]
-    assert shutdown.calls == [(True, True, False, [], 1)]
+    assert phone.answers == ["ok", "ok"]
+    assert shutdown.calls == [(True, False, [], [], 1)]
+
+
+class UnreadStdin(io.StringIO):
+    def __init__(self) -> None:
+        super().__init__()
+        self.read = False
+
+    def __iter__(self) -> Iterator[str]:
+        self.read = True
+        return super().__iter__()
+
+
+def test_main_keeps_waiting_for_the_phone_without_reading_stdin(
+    pair: CameraPair, tmp_path: Path, phone: Phone
+):
+    root = tmp_path / "captures"
+    stdin = UnreadStdin()
+    shutdown = ShutdownRecorder(lambda: len(saved(root)))
+
+    def talk() -> None:
+        phone.shoot()
+        assert wait_for(lambda: len(saved(root)) == 1)
+        phone.shutdown()
+
+    code = main_with_phone(
+        phone,
+        talk,
+        ["--captures-dir", str(root)],
+        open_pair=OpenPairRecorder(pair),
+        stdin=stdin,
+        shutdown=shutdown,
+    )
+
+    assert code == EXIT_OK
+    assert phone.answers == ["ok", "ok"]
+    assert shutdown.calls == [(1,)]
+    assert not stdin.read
 
 
 def test_main_saves_the_capture_under_way_then_powers_off_on_a_phone_request(
@@ -1410,41 +1199,81 @@ def test_main_saves_the_capture_under_way_then_powers_off_on_a_phone_request(
 ):
     open_pair = OpenPairRecorder(pair)
     root = tmp_path / "captures"
-    rig = ButtonRig(
-        (0.0, "press"),
-        (0.5, "release"),
-        (1.0, "press"),
-        (1.5, "release"),
-        (60.0, "hello"),
-    )
+    capturing = threading.Event()
     capture_frame = left.capture_frame
 
-    def capture_frame_requesting_shutdown() -> FakeFrame:
-        if not phone.answers:
-            assert wait_for(lambda: rig.clock.now >= 1.5)
-            phone.shutdown()
+    def capture_frame_waiting_for_shutdown() -> FakeFrame:
+        if not capturing.is_set():
+            capturing.set()
+            assert phone.shutdown_requested.wait(timeout=5.0)
         return capture_frame()
 
-    left.capture_frame = capture_frame_requesting_shutdown
-    shutdown = ShutdownRecorder(
-        lambda: open_pair.closed,
-        lambda: rig.link.closed,
-        lambda: len(saved(root)),
-    )
+    left.capture_frame = capture_frame_waiting_for_shutdown
+    shutdown = ShutdownRecorder(lambda: open_pair.closed, lambda: len(saved(root)))
 
-    code = main(
+    def talk() -> None:
+        phone.shoot()
+        assert capturing.wait(timeout=5.0)
+        phone.shutdown()
+
+    code = main_with_phone(
+        phone,
+        talk,
         ["--captures-dir", str(root)],
         open_pair=open_pair,
-        open_link=rig.open_link,
         shutdown=shutdown,
-        clock=rig.clock,
-        sleep=rig.clock.sleep,
-        open_usb_bus=lambda: phone.bus,
     )
 
     assert code == EXIT_OK
-    assert phone.answers == ["ok"]
-    assert shutdown.calls == [(True, True, 1)]
+    assert phone.answers == ["ok", "ok"]
+    assert shutdown.calls == [(True, 1)]
+
+
+def test_main_reports_a_failed_power_off(
+    pair: CameraPair, tmp_path: Path, phone: Phone, caplog: pytest.LogCaptureFixture
+):
+    shutdown = ShutdownRecorder()
+    shutdown.error = RuntimeError("Interactive authentication required.")
+
+    with caplog.at_level(logging.ERROR, logger="pivr180_device.app"):
+        code = main_with_phone(
+            phone,
+            phone.shutdown,
+            ["--captures-dir", str(tmp_path / "captures")],
+            open_pair=OpenPairRecorder(pair),
+            shutdown=shutdown,
+        )
+
+    assert code == EXIT_ERROR
+    assert len(shutdown.calls) == 1
+    [failure] = caplog.records
+    assert "failed to power off" in failure.getMessage()
+    assert failure.exc_info is not None
+
+
+def test_main_still_powers_off_when_releasing_the_cameras_fails(
+    pair: CameraPair, tmp_path: Path, phone: Phone, caplog: pytest.LogCaptureFixture
+):
+    class FailingClosePair(OpenPairRecorder):
+        @contextmanager
+        def __call__(self, left_index: int, right_index: int) -> Iterator[CameraPair]:
+            yield self.pair
+            raise RuntimeError("camera close failed")
+
+    shutdown = ShutdownRecorder()
+
+    with caplog.at_level(logging.ERROR, logger="pivr180_device.app"):
+        code = main_with_phone(
+            phone,
+            phone.shutdown,
+            ["--captures-dir", str(tmp_path / "captures")],
+            open_pair=FailingClosePair(pair),
+            shutdown=shutdown,
+        )
+
+    assert code == EXIT_ERROR
+    assert shutdown.calls == [()]
+    assert any("stopped on error" in r.getMessage() for r in caplog.records)
 
 
 def test_main_with_stdin_shutter_powers_off_on_a_phone_request_while_stdin_waits(
@@ -1551,71 +1380,6 @@ def test_main_talks_to_the_phone_over_aoa_while_shooting_and_stops_on_exit(
     assert aoa_answers(port.written)[:2] == [("welcome", 1), ("status", None)]
     assert "received hello (id 1)" in caplog.text
     assert port.closed
-    assert aoa_link_threads() == []
-
-
-class EndlessStdin:
-    def __init__(self) -> None:
-        self.release = threading.Event()
-
-    def __iter__(self) -> Iterator[str]:
-        self.release.wait()
-        yield from ()
-
-
-def test_main_shoots_and_powers_off_on_the_phone_s_requests(
-    pair: CameraPair, tmp_path: Path
-):
-    port = GatedAccessoryPort()
-    bus = FakeUsbBus([], [fake_accessory((1, 3), port)])
-    stdin = EndlessStdin()
-    shutdown = ShutdownRecorder()
-    root = tmp_path / "captures"
-
-    def answered(answer: tuple[str, Any]) -> Callable[[list[bytes]], bool]:
-        return lambda written: answer in aoa_answers(written)
-
-    def saved(written: list[bytes]) -> bool:
-        return any(
-            frame.kind == FrameKind.JSON
-            and json.loads(frame.payload).get("capture_count") == 1
-            for frame in FrameDecoder().feed(b"".join(written))
-        )
-
-    stuck: list[str] = []
-
-    def phone() -> None:
-        port.feed(encode_frame(json_frame(HELLO)))
-        # Not sooner: previews come only once the cameras are ready to shoot.
-        if not port.wait_until(answered(("PREVIEW", None))):
-            stuck.append("no preview")
-        port.feed(encode_frame(json_frame({"type": "shutter", "id": 2})))
-        if not (port.wait_until(answered(("ok", 2))) and port.wait_until(saved)):
-            stuck.append("no capture")
-        port.feed(encode_frame(json_frame({"type": "shutdown", "id": 3})))
-        # Not left blocked on stdin: main would never return if shutdown failed.
-        if not port.wait_until(answered(("ok", 3))):
-            stuck.append("no shutdown")
-            stdin.release.set()
-
-    talking = threading.Thread(target=phone)
-    talking.start()
-    try:
-        code = main(
-            ["--shutter", "stdin", "--captures-dir", str(root)],
-            open_pair=OpenPairRecorder(pair),
-            stdin=stdin,  # type: ignore[arg-type]
-            open_usb_bus=lambda: bus,
-            shutdown=shutdown,
-        )
-    finally:
-        stdin.release.set()
-        talking.join()
-
-    assert stuck == []
-    assert code == EXIT_OK
-    assert len(list(root.iterdir())) == 1
-    assert shutdown.calls == [()]
     assert aoa_link_threads() == []
 
 
