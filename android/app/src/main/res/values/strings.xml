@@ -43,6 +43,7 @@
     <string name="shutdown_confirm">Shut down</string>
     <string name="setting_exposure">Exposure</string>
     <string name="setting_white_balance">White balance</string>
+    <string name="setting_white_balance_short">WB</string>
     <string name="setting_contrast">Contrast</string>
     <string name="setting_unknown">—</string>
     <string name="exposure_mode_auto">Auto</string>

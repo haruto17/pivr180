@@ -69,6 +69,7 @@ class MainActivity : ComponentActivity() {
                                         onLoadSettings = viewModel::loadSettings,
                                         onChangeSettings = viewModel::changeSettings,
                                         onOpenGallery = { navigate(Destination.GALLERY) },
+                                        landscape = landscape,
                                     )
                                 }
 
