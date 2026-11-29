@@ -1,20 +1,31 @@
 package io.github.haruto17.pivr180.ui
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -28,8 +39,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import io.github.haruto17.pivr180.R
@@ -39,7 +56,13 @@ import io.github.haruto17.pivr180.capture.CaptureListNoticeKind
 import io.github.haruto17.pivr180.capture.CaptureListState
 import io.github.haruto17.pivr180.capture.Thumbnail
 import io.github.haruto17.pivr180.protocol.CaptureSummary
+import io.github.haruto17.pivr180.ui.theme.Pivr180Theme
+import io.github.haruto17.pivr180.ui.theme.WarningAmber
 import kotlinx.coroutines.flow.distinctUntilChanged
+
+private const val DATE_HEADER = "date_header"
+private const val CAPTURE_CARD = "capture_card"
+private const val DELETING_ALPHA = 0.45f
 
 @Composable
 fun CaptureListScreen(
@@ -49,61 +72,99 @@ fun CaptureListScreen(
     onDelete: (String) -> Unit,
     onDismissNotice: () -> Unit,
 ) {
-    var confirmingDelete by rememberSaveable { mutableStateOf<String?>(null) }
+    var selecting by rememberSaveable { mutableStateOf(false) }
+    var selected by rememberSaveable { mutableStateOf(emptySet<String>()) }
+    var confirmingDelete by rememberSaveable { mutableStateOf(false) }
+    val items = state.items.orEmpty()
+    val selectedIds = items.map { it.summary.id }.filter { it in selected }
     val listState = rememberLazyListState()
     val currentOnVisibleCapturesChanged by rememberUpdatedState(onVisibleCapturesChanged)
     LaunchedEffect(Unit) { onRefresh() }
     LaunchedEffect(listState) {
-        snapshotFlow { listState.layoutInfo.visibleItemsInfo.map { it.key as String } }
-            .distinctUntilChanged()
+        snapshotFlow {
+            listState.layoutInfo.visibleItemsInfo
+                .filter { it.contentType == CAPTURE_CARD }
+                .map { it.key as String }
+        }.distinctUntilChanged()
             .collect { currentOnVisibleCapturesChanged(it) }
     }
     DisposableEffect(Unit) { onDispose { currentOnVisibleCapturesChanged(emptyList()) } }
 
+    fun stopSelecting() {
+        selecting = false
+        selected = emptySet()
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = listSummary(state),
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.weight(1f),
+        GalleryHeader(
+            state = state,
+            selecting = selecting,
+            selectedCount = selectedIds.size,
+            onRefresh = onRefresh,
+            onSelect = { selecting = true },
+            onDelete = { confirmingDelete = true },
+            onCancel = ::stopSelecting,
+        )
+        state.notice?.let {
+            NoticeBanner(
+                text = listNoticeText(it),
+                onDismiss = onDismissNotice,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
-            OutlinedButton(onClick = onRefresh, enabled = !state.loading) {
-                Text(stringResource(R.string.captures_refresh))
-            }
         }
-        state.notice?.let { ListNoticeRow(it, onDismissNotice) }
-        LazyColumn(
-            state = listState,
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            modifier = Modifier.weight(1f),
-        ) {
-            items(state.items.orEmpty(), key = { it.summary.id }) { item ->
-                CaptureRow(item, onDelete = { confirmingDelete = item.summary.id })
+        Box(modifier = Modifier.weight(1f)) {
+            LazyColumn(
+                state = listState,
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                groupByCaptureDate(items) { it.summary.id }.forEach { group ->
+                    item(key = "header:${group.date ?: "undated"}", contentType = DATE_HEADER) {
+                        Text(
+                            text = group.date?.let(::formatCaptureDate) ?: stringResource(R.string.gallery_undated),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 8.dp, start = 4.dp),
+                        )
+                    }
+                    items(group.items, key = { it.summary.id }, contentType = { CAPTURE_CARD }) { item ->
+                        val id = item.summary.id
+                        CaptureCard(
+                            item = item,
+                            selecting = selecting,
+                            selected = id in selected,
+                            onToggle = { selected = if (id in selected) selected - id else selected + id },
+                        )
+                    }
+                }
+            }
+            if (items.isEmpty()) {
+                Text(
+                    text = emptyListText(state),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.align(Alignment.Center),
+                )
             }
         }
     }
-    confirmingDelete?.let { captureId ->
+    if (confirmingDelete) {
         AlertDialog(
-            onDismissRequest = { confirmingDelete = null },
-            title = { Text(stringResource(R.string.delete_confirm_title)) },
-            text = { Text(stringResource(R.string.delete_confirm_text, captureId)) },
+            onDismissRequest = { confirmingDelete = false },
+            title = { Text(pluralStringResource(R.plurals.delete_confirm_title, selectedIds.size, selectedIds.size)) },
+            text = { Text(stringResource(R.string.delete_confirm_text)) },
             confirmButton = {
                 TextButton(onClick = {
-                    confirmingDelete = null
-                    onDelete(captureId)
+                    confirmingDelete = false
+                    selectedIds.forEach(onDelete)
+                    stopSelecting()
                 }) {
-                    Text(stringResource(R.string.delete_confirm))
+                    Text(stringResource(R.string.delete))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { confirmingDelete = null }) {
+                TextButton(onClick = { confirmingDelete = false }) {
                     Text(stringResource(R.string.cancel))
                 }
             },
@@ -112,94 +173,241 @@ fun CaptureListScreen(
 }
 
 @Composable
-private fun listSummary(state: CaptureListState<ImageBitmap>): String {
+private fun GalleryHeader(
+    state: CaptureListState<ImageBitmap>,
+    selecting: Boolean,
+    selectedCount: Int,
+    onRefresh: () -> Unit,
+    onSelect: () -> Unit,
+    onDelete: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+    ) {
+        if (selecting) {
+            Text(
+                text = stringResource(R.string.gallery_selected, selectedCount),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onDelete, enabled = selectedCount > 0) {
+                Text(stringResource(R.string.delete), color = if (selectedCount > 0) MaterialTheme.colorScheme.error else Color.Unspecified)
+            }
+            TextButton(onClick = onCancel) {
+                Text(stringResource(R.string.cancel), fontWeight = FontWeight.Bold)
+            }
+        } else {
+            Text(
+                text = stringResource(R.string.destination_gallery),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = itemCountText(state),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = onRefresh, enabled = !state.loading) {
+                Icon(painterResource(R.drawable.ic_refresh), contentDescription = stringResource(R.string.gallery_refresh))
+            }
+            TextButton(onClick = onSelect, enabled = !state.items.isNullOrEmpty()) {
+                Text(stringResource(R.string.gallery_select), fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun itemCountText(state: CaptureListState<ImageBitmap>): String {
     val items = state.items
     return when {
         items == null && state.loading -> stringResource(R.string.captures_loading)
-        items == null -> stringResource(R.string.captures_not_loaded)
-        items.isEmpty() -> stringResource(R.string.captures_none)
-        else -> stringResource(R.string.captures_count, items.size)
+        items == null -> ""
+        else -> pluralStringResource(R.plurals.gallery_items, items.size, items.size)
     }
 }
 
 @Composable
-private fun ListNoticeRow(
-    notice: CaptureListNotice,
-    onDismiss: () -> Unit,
-) {
-    Row(modifier = Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            text =
-                when (notice.kind) {
-                    CaptureListNoticeKind.LOAD_FAILED -> {
-                        stringResource(R.string.notice_captures_load_failed, notice.detail)
-                    }
+private fun emptyListText(state: CaptureListState<ImageBitmap>): String =
+    when {
+        state.loading -> stringResource(R.string.captures_loading)
+        state.items == null -> stringResource(R.string.captures_not_loaded)
+        else -> stringResource(R.string.captures_none)
+    }
 
-                    CaptureListNoticeKind.DELETE_FAILED -> {
-                        stringResource(R.string.notice_delete_failed, notice.captureId.orEmpty(), notice.detail)
-                    }
+@Composable
+private fun listNoticeText(notice: CaptureListNotice): String =
+    when (notice.kind) {
+        CaptureListNoticeKind.LOAD_FAILED -> {
+            stringResource(R.string.notice_captures_load_failed, notice.detail)
+        }
 
-                    CaptureListNoticeKind.ALREADY_DELETED -> {
-                        stringResource(R.string.notice_already_deleted, notice.captureId.orEmpty())
-                    }
-                },
-            color = MaterialTheme.colorScheme.error,
-            modifier = Modifier.weight(1f),
-        )
-        TextButton(onClick = onDismiss) {
-            Text(stringResource(R.string.dismiss))
+        CaptureListNoticeKind.DELETE_FAILED -> {
+            stringResource(R.string.notice_delete_failed, notice.captureId.orEmpty(), notice.detail)
+        }
+
+        CaptureListNoticeKind.ALREADY_DELETED -> {
+            stringResource(R.string.notice_already_deleted, notice.captureId.orEmpty())
         }
     }
-}
 
 @Composable
-private fun CaptureRow(
+private fun CaptureCard(
     item: CaptureListItem<ImageBitmap>,
-    onDelete: () -> Unit,
+    selecting: Boolean,
+    selected: Boolean,
+    onToggle: () -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(item.summary.id, style = MaterialTheme.typography.titleSmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ThumbnailBox(stringResource(R.string.side_left), item.left, Modifier.weight(1f))
-            ThumbnailBox(stringResource(R.string.side_right), item.right, Modifier.weight(1f))
+    val colors = MaterialTheme.colorScheme
+    val toggle =
+        if (selecting) {
+            Modifier.toggleable(value = selected, enabled = !item.deleting, role = Role.Checkbox, onValueChange = { onToggle() })
+        } else {
+            Modifier
         }
-        if (!item.summary.complete) {
-            Text(stringResource(R.string.capture_incomplete), color = MaterialTheme.colorScheme.error)
-        }
-        if (item.summary.syncWarning == true) {
-            Text(stringResource(R.string.capture_sync_warning), color = MaterialTheme.colorScheme.error)
-        }
-        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-            OutlinedButton(onClick = onDelete, enabled = !item.deleting) {
-                Text(stringResource(if (item.deleting) R.string.deleting else R.string.delete))
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = colors.surfaceContainer,
+        border = if (selected) BorderStroke(2.dp, colors.primary) else BorderStroke(1.dp, colors.outlineVariant),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .alpha(if (item.deleting) DELETING_ALPHA else 1f)
+                .then(toggle),
+    ) {
+        Column {
+            Box {
+                Row(modifier = Modifier.background(colors.outline)) {
+                    ThumbnailImage(
+                        thumbnail = item.left,
+                        contentDescription = stringResource(R.string.side_left),
+                        modifier =
+                            Modifier
+                                .weight(1f)
+                                .aspectRatio(THUMBNAIL_ASPECT_RATIO),
+                    )
+                    Spacer(modifier = Modifier.width(1.dp))
+                    ThumbnailImage(
+                        thumbnail = item.right,
+                        contentDescription = stringResource(R.string.side_right),
+                        modifier =
+                            Modifier
+                                .weight(1f)
+                                .aspectRatio(THUMBNAIL_ASPECT_RATIO),
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.capture_badge),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    modifier =
+                        Modifier
+                            .padding(10.dp)
+                            .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+                if (selecting) {
+                    SelectionMark(selected, Modifier.align(Alignment.TopEnd).padding(10.dp))
+                }
             }
+            CaptureCaption(item)
         }
-        HorizontalDivider()
     }
 }
 
-@Preview(showBackground = true)
+@Composable
+private fun CaptureCaption(item: CaptureListItem<ImageBitmap>) {
+    val summary = item.summary
+    val warnings =
+        listOfNotNull(
+            stringResource(R.string.deleting).takeIf { item.deleting },
+            stringResource(R.string.capture_incomplete).takeIf { !summary.complete },
+            stringResource(R.string.capture_sync_warning).takeIf { summary.syncWarning == true },
+        )
+    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = captureTime(summary.id)?.let(::formatCaptureTime).orEmpty(),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = summary.id,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (warnings.isNotEmpty()) {
+            Text(
+                text = warnings.joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall,
+                color = if (item.deleting) MaterialTheme.colorScheme.onSurfaceVariant else WarningAmber,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SelectionMark(
+    selected: Boolean,
+    modifier: Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier =
+            modifier
+                .size(26.dp)
+                .background(if (selected) colors.primary else Color.Black.copy(alpha = 0.35f), CircleShape)
+                .border(2.dp, if (selected) colors.primary else Color.White, CircleShape),
+    ) {
+        if (selected) {
+            Icon(
+                painter = painterResource(R.drawable.ic_check),
+                contentDescription = null,
+                tint = colors.onPrimary,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+}
+
+@Preview
 @Composable
 private fun CaptureListScreenPreview() {
-    MaterialTheme {
-        CaptureListScreen(
-            state =
-                CaptureListState(
-                    items =
-                        listOf(
-                            CaptureListItem(CaptureSummary("20261128-010210-002", complete = true, syncWarning = true)),
-                            CaptureListItem(
-                                CaptureSummary("20261128-010203-001", complete = false, syncWarning = null),
-                                right = Thumbnail.Unavailable("capture_not_found: no right image"),
-                                deleting = true,
+    Pivr180Theme {
+        Surface {
+            CaptureListScreen(
+                state =
+                    CaptureListState(
+                        items =
+                            listOf(
+                                CaptureListItem(CaptureSummary("20261128-155947-000", complete = true, syncWarning = true)),
+                                CaptureListItem(
+                                    CaptureSummary("20261128-154506-000", complete = false, syncWarning = null),
+                                    right = Thumbnail.Unavailable("capture_not_found: no right image"),
+                                    deleting = true,
+                                ),
+                                CaptureListItem(CaptureSummary("20261127-102228-000", complete = true, syncWarning = false)),
                             ),
-                        ),
-                    notice = CaptureListNotice(CaptureListNoticeKind.DELETE_FAILED, "20261128-010203-001", "internal_error: busy"),
-                ),
-            onRefresh = {},
-            onVisibleCapturesChanged = {},
-            onDelete = {},
-            onDismissNotice = {},
-        )
+                        notice = CaptureListNotice(CaptureListNoticeKind.DELETE_FAILED, "20261128-154506-000", "internal_error: busy"),
+                    ),
+                onRefresh = {},
+                onVisibleCapturesChanged = {},
+                onDelete = {},
+                onDismissNotice = {},
+            )
+        }
     }
 }

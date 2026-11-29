@@ -1,14 +1,15 @@
 package io.github.haruto17.pivr180
 
 import android.content.Intent
+import android.graphics.Color
 import android.hardware.usb.UsbAccessory
 import android.hardware.usb.UsbManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.core.content.IntentCompat
@@ -21,18 +22,21 @@ import io.github.haruto17.pivr180.ui.CaptureScreen
 import io.github.haruto17.pivr180.ui.ConnectionScreen
 import io.github.haruto17.pivr180.ui.Destination
 import io.github.haruto17.pivr180.ui.MainScreen
-import io.github.haruto17.pivr180.ui.SettingsScreen
 import io.github.haruto17.pivr180.ui.ShutDownScreen
+import io.github.haruto17.pivr180.ui.theme.Pivr180Theme
 
 class MainActivity : ComponentActivity() {
     private val viewModel: ConnectionViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+        )
         connect(intent)
         setContent {
-            MaterialTheme {
+            Pivr180Theme {
                 val connection by viewModel.state.collectAsStateWithLifecycle()
                 val capture by viewModel.capture.collectAsStateWithLifecycle()
                 when (val screen = appScreen(connection, capture)) {
@@ -45,9 +49,9 @@ class MainActivity : ComponentActivity() {
                     }
 
                     is AppScreen.Capture -> {
-                        MainScreen { destination ->
+                        MainScreen { destination, navigate ->
                             when (destination) {
-                                Destination.CAPTURE -> {
+                                Destination.CAMERA -> {
                                     DisposableEffect(Unit) {
                                         viewModel.setPreviewShown(true)
                                         onDispose {
@@ -62,18 +66,13 @@ class MainActivity : ComponentActivity() {
                                         onShutter = viewModel::shutter,
                                         onShutdown = viewModel::shutdown,
                                         onDismissNotice = viewModel::dismissNotice,
+                                        onLoadSettings = viewModel::loadSettings,
+                                        onChangeSettings = viewModel::changeSettings,
+                                        onOpenGallery = { navigate(Destination.GALLERY) },
                                     )
                                 }
 
-                                Destination.SETTINGS -> {
-                                    SettingsScreen(
-                                        state = screen.state.settings,
-                                        onLoad = viewModel::loadSettings,
-                                        onChange = viewModel::changeSettings,
-                                    )
-                                }
-
-                                Destination.CAPTURES -> {
+                                Destination.GALLERY -> {
                                     CaptureListScreen(
                                         state = screen.state.captureList,
                                         onRefresh = viewModel::refreshCaptures,
