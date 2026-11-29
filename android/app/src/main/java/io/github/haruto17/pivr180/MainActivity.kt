@@ -1,14 +1,15 @@
 package io.github.haruto17.pivr180
 
 import android.content.Intent
+import android.graphics.Color
 import android.hardware.usb.UsbAccessory
 import android.hardware.usb.UsbManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.core.content.IntentCompat
@@ -23,16 +24,20 @@ import io.github.haruto17.pivr180.ui.Destination
 import io.github.haruto17.pivr180.ui.MainScreen
 import io.github.haruto17.pivr180.ui.SettingsScreen
 import io.github.haruto17.pivr180.ui.ShutDownScreen
+import io.github.haruto17.pivr180.ui.theme.Pivr180Theme
 
 class MainActivity : ComponentActivity() {
     private val viewModel: ConnectionViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+        )
         connect(intent)
         setContent {
-            MaterialTheme {
+            Pivr180Theme {
                 val connection by viewModel.state.collectAsStateWithLifecycle()
                 val capture by viewModel.capture.collectAsStateWithLifecycle()
                 when (val screen = appScreen(connection, capture)) {
