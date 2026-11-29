@@ -22,7 +22,6 @@ import io.github.haruto17.pivr180.ui.CaptureScreen
 import io.github.haruto17.pivr180.ui.ConnectionScreen
 import io.github.haruto17.pivr180.ui.Destination
 import io.github.haruto17.pivr180.ui.MainScreen
-import io.github.haruto17.pivr180.ui.SettingsScreen
 import io.github.haruto17.pivr180.ui.ShutDownScreen
 import io.github.haruto17.pivr180.ui.theme.Pivr180Theme
 
@@ -50,9 +49,9 @@ class MainActivity : ComponentActivity() {
                     }
 
                     is AppScreen.Capture -> {
-                        MainScreen { destination ->
+                        MainScreen { destination, navigate ->
                             when (destination) {
-                                Destination.CAPTURE -> {
+                                Destination.CAMERA -> {
                                     DisposableEffect(Unit) {
                                         viewModel.setPreviewShown(true)
                                         onDispose {
@@ -67,18 +66,13 @@ class MainActivity : ComponentActivity() {
                                         onShutter = viewModel::shutter,
                                         onShutdown = viewModel::shutdown,
                                         onDismissNotice = viewModel::dismissNotice,
+                                        onLoadSettings = viewModel::loadSettings,
+                                        onChangeSettings = viewModel::changeSettings,
+                                        onOpenGallery = { navigate(Destination.GALLERY) },
                                     )
                                 }
 
-                                Destination.SETTINGS -> {
-                                    SettingsScreen(
-                                        state = screen.state.settings,
-                                        onLoad = viewModel::loadSettings,
-                                        onChange = viewModel::changeSettings,
-                                    )
-                                }
-
-                                Destination.CAPTURES -> {
+                                Destination.GALLERY -> {
                                     CaptureListScreen(
                                         state = screen.state.captureList,
                                         onRefresh = viewModel::refreshCaptures,
