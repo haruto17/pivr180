@@ -1,14 +1,7 @@
 import queue
 import threading
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
-from typing import Annotated
-
-from fastapi import APIRouter, Header, HTTPException, status
-
-SHUTDOWN_PATH = "/api/shutdown"
-SHUTDOWN_HEADER = "X-Pivr180-Request"
-SHUTDOWN_HEADER_VALUE = "shutdown"
 
 
 @dataclass(frozen=True)
@@ -73,24 +66,3 @@ class ShutdownRequest:
             self._events.put(error)
         else:
             self._events.put(_End())
-
-
-def shutdown_router(request_shutdown: Callable[[], None]) -> APIRouter:
-    router = APIRouter()
-
-    @router.post(SHUTDOWN_PATH, status_code=status.HTTP_202_ACCEPTED)
-    def shutdown(
-        x_pivr180_request: Annotated[str | None, Header()] = None,
-    ) -> dict[str, str]:
-        # Not an Origin check: the phone reaches the Pi as pivr180.local or by
-        # IP, so comparing Origin with Host is fragile. A form cannot send a
-        # custom header, and a cross-origin fetch with one needs a CORS
-        # preflight, which this server never allows.
-        if x_pivr180_request != SHUTDOWN_HEADER_VALUE:
-            raise HTTPException(status.HTTP_403_FORBIDDEN)
-        # Not powering off here: the capture under way has to end and the
-        # cameras and the button have to be released first, which main does.
-        request_shutdown()
-        return {"status": "shutting down"}
-
-    return router

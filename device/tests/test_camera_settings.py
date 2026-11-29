@@ -6,22 +6,19 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from pivr180_device.camera import CameraPair, FrameMetadata
 from pivr180_device.camera.fake import FakeCamera, FakeFrame
 from pivr180_device.camera_settings import (
     DEFAULT_SETTINGS,
-    SETTINGS_PATH,
     CameraSettings,
     CameraSettingsControl,
     CamerasNotReadyError,
     SettingsFile,
-    settings_router,
 )
 from pivr180_device.exposure import ExposureSettings, ExposureSync
 from pivr180_device.slot import CameraSlot, LiveCameras
-from pivr180_device.web import create_app
 
 DEFAULTS = {"exposure_value": 0.0, "white_balance": "auto", "contrast": 1.0}
 CHANGED = {"exposure_value": -1.5, "white_balance": "daylight", "contrast": 1.2}
@@ -54,8 +51,8 @@ def slot() -> CameraSlot:
 
 
 @pytest.fixture
-def client(slot: CameraSlot) -> TestClient:
-    return TestClient(create_app([settings_router(CameraSettingsControl(slot))]))
+def control(slot: CameraSlot) -> CameraSettingsControl:
+    return CameraSettingsControl(slot)
 
 
 @pytest.fixture
@@ -89,32 +86,22 @@ def test_settings_convert_to_libcamera_controls(white_balance: str, awb_mode: in
     }
 
 
-def test_get_returns_the_defaults_before_any_change(client: TestClient):
-    response = client.get(SETTINGS_PATH)
-
-    assert response.status_code == 200
-    assert response.json() == DEFAULTS
+def test_control_starts_with_the_defaults(control: CameraSettingsControl):
+    assert control.current.model_dump() == DEFAULTS
 
 
-def test_put_applies_the_settings_to_both_cameras(
-    client: TestClient, attached: tuple[LiveCameras, FakeCamera, FakeCamera]
+def test_apply_sets_the_settings_on_both_cameras(
+    control: CameraSettingsControl,
+    attached: tuple[LiveCameras, FakeCamera, FakeCamera],
 ):
     _, left, right = attached
 
-    response = client.put(SETTINGS_PATH, json=CHANGED)
+    applied = control.apply(CameraSettings.model_validate(CHANGED))
 
-    assert response.status_code == 200
-    assert response.json() == CHANGED
+    assert applied.model_dump() == CHANGED
+    assert control.current.model_dump() == CHANGED
     assert left.controls == CHANGED_CONTROLS
     assert right.controls == CHANGED_CONTROLS
-
-
-def test_get_returns_the_settings_last_put(
-    client: TestClient, attached: tuple[LiveCameras, FakeCamera, FakeCamera]
-):
-    client.put(SETTINGS_PATH, json=CHANGED)
-
-    assert client.get(SETTINGS_PATH).json() == CHANGED
 
 
 @pytest.mark.parametrize(
@@ -130,63 +117,49 @@ def test_get_returns_the_settings_last_put(
         {**CHANGED, "saturation": 1.0},
     ],
 )
-def test_put_rejects_invalid_settings_without_applying_them(
-    client: TestClient,
-    attached: tuple[LiveCameras, FakeCamera, FakeCamera],
-    body: dict[str, Any],
-):
-    _, left, right = attached
-
-    response = client.put(SETTINGS_PATH, json=body)
-
-    assert response.status_code == 422
-    assert left.controls_history == []
-    assert right.controls_history == []
-    assert client.get(SETTINGS_PATH).json() == DEFAULTS
+def test_settings_reject_invalid_values(body: dict[str, Any]):
+    with pytest.raises(ValidationError):
+        CameraSettings.model_validate(body)
 
 
 @pytest.mark.parametrize("value", [-2.0, 2.0])
-def test_put_accepts_the_exposure_value_limits(
-    client: TestClient,
-    attached: tuple[LiveCameras, FakeCamera, FakeCamera],
-    value: float,
-):
-    response = client.put(SETTINGS_PATH, json={**CHANGED, "exposure_value": value})
+def test_settings_accept_the_exposure_value_limits(value: float):
+    settings = CameraSettings.model_validate({**CHANGED, "exposure_value": value})
 
-    assert response.status_code == 200
+    assert settings.exposure_value == value
 
 
 @pytest.mark.parametrize("value", [0.0, 2.0])
-def test_put_accepts_the_contrast_limits(
-    client: TestClient,
-    attached: tuple[LiveCameras, FakeCamera, FakeCamera],
-    value: float,
+def test_settings_accept_the_contrast_limits(value: float):
+    settings = CameraSettings.model_validate({**CHANGED, "contrast": value})
+
+    assert settings.contrast == value
+
+
+def test_apply_is_unavailable_until_the_cameras_are_ready(
+    control: CameraSettingsControl,
 ):
-    response = client.put(SETTINGS_PATH, json={**CHANGED, "contrast": value})
+    with pytest.raises(CamerasNotReadyError):
+        control.apply(CameraSettings.model_validate(CHANGED))
 
-    assert response.status_code == 200
-
-
-def test_put_is_unavailable_until_the_cameras_are_ready(client: TestClient):
-    response = client.put(SETTINGS_PATH, json=CHANGED)
-
-    assert response.status_code == 503
-    assert client.get(SETTINGS_PATH).json() == DEFAULTS
+    assert control.current.model_dump() == DEFAULTS
 
 
-def test_get_keeps_the_settings_after_the_cameras_are_detached(
-    slot: CameraSlot, client: TestClient
+def test_control_keeps_the_settings_after_the_cameras_are_detached(
+    slot: CameraSlot, control: CameraSettingsControl
 ):
     cameras, _, _ = live_cameras()
     with slot.attach(cameras):
-        client.put(SETTINGS_PATH, json=CHANGED)
+        control.apply(CameraSettings.model_validate(CHANGED))
 
-    assert client.put(SETTINGS_PATH, json=DEFAULTS).status_code == 503
-    assert client.get(SETTINGS_PATH).json() == CHANGED
+    with pytest.raises(CamerasNotReadyError):
+        control.apply(DEFAULT_SETTINGS)
+    assert control.current.model_dump() == CHANGED
 
 
-def test_put_during_a_shot_applies_after_the_shot(
-    client: TestClient, attached: tuple[LiveCameras, FakeCamera, FakeCamera]
+def test_apply_during_a_shot_applies_after_the_shot(
+    control: CameraSettingsControl,
+    attached: tuple[LiveCameras, FakeCamera, FakeCamera],
 ):
     cameras, left, right = attached
     entered = threading.Event()
@@ -202,20 +175,22 @@ def test_put_during_a_shot_applies_after_the_shot(
     shooting = threading.Thread(target=cameras.exposure.shoot, args=(capture,))
     shooting.start()
     assert entered.wait(timeout=5)
-    responses = []
-    putting = threading.Thread(
-        target=lambda: responses.append(client.put(SETTINGS_PATH, json=CHANGED))
+    applied: list[CameraSettings] = []
+    applying = threading.Thread(
+        target=lambda: applied.append(
+            control.apply(CameraSettings.model_validate(CHANGED))
+        )
     )
-    putting.start()
-    putting.join(timeout=0.2)
-    still_putting = putting.is_alive()
+    applying.start()
+    applying.join(timeout=0.2)
+    still_applying = applying.is_alive()
     release.set()
     shooting.join(timeout=5)
-    putting.join(timeout=5)
+    applying.join(timeout=5)
 
-    assert still_putting
+    assert still_applying
     assert contrast_during_shot == [None, None]
-    assert [response.status_code for response in responses] == [200]
+    assert [settings.model_dump() for settings in applied] == [CHANGED]
     assert left.controls["Contrast"] == 1.2
     assert right.controls["Contrast"] == 1.2
 
@@ -331,17 +306,15 @@ def test_control_starts_with_the_saved_settings(slot: CameraSlot, tmp_path: Path
     assert control.current == CameraSettings.model_validate(CHANGED)
 
 
-def test_put_saves_the_applied_settings(
+def test_apply_saves_the_applied_settings(
     slot: CameraSlot,
     attached: tuple[LiveCameras, FakeCamera, FakeCamera],
     tmp_path: Path,
 ):
     file = SettingsFile(tmp_path / "camera_settings.json")
-    client = TestClient(
-        create_app([settings_router(CameraSettingsControl(slot, file))])
-    )
+    control = CameraSettingsControl(slot, file)
 
-    client.put(SETTINGS_PATH, json=CHANGED)
+    control.apply(CameraSettings.model_validate(CHANGED))
 
     assert file.load() == CameraSettings.model_validate(CHANGED)
 
@@ -383,14 +356,12 @@ def test_a_failed_save_is_logged_and_keeps_the_settings_applied(
 ):
     _, left, right = attached
     path = tmp_path / "missing" / "camera_settings.json"
-    client = TestClient(
-        create_app([settings_router(CameraSettingsControl(slot, SettingsFile(path)))])
-    )
+    control = CameraSettingsControl(slot, SettingsFile(path))
 
-    response = client.put(SETTINGS_PATH, json=CHANGED)
+    applied = control.apply(CameraSettings.model_validate(CHANGED))
 
-    assert response.status_code == 200
-    assert client.get(SETTINGS_PATH).json() == CHANGED
+    assert applied.model_dump() == CHANGED
+    assert control.current.model_dump() == CHANGED
     assert left.controls == CHANGED_CONTROLS
     assert right.controls == CHANGED_CONTROLS
     assert [record.levelno for record in caplog.records] == [logging.ERROR]
