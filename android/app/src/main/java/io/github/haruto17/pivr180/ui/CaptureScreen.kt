@@ -48,7 +48,6 @@ import io.github.haruto17.pivr180.protocol.LastCapture
 import io.github.haruto17.pivr180.protocol.Status
 
 private const val PREVIEW_ASPECT_RATIO = 1280f / 480f
-private const val THUMBNAIL_ASPECT_RATIO = 4f / 3f
 
 @Composable
 fun CaptureScreen(
