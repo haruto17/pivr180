@@ -30,7 +30,6 @@ from pivr180_device.aoa.session import (
     AoaSession,
     PreviewStream,
 )
-from pivr180_device.button import Status
 from pivr180_device.camera import CameraPair, FrameMetadata
 from pivr180_device.camera.fake import FakeCamera, FakeFrame
 from pivr180_device.camera_settings import (
@@ -41,7 +40,7 @@ from pivr180_device.camera_settings import (
 from pivr180_device.exposure import ExposureSettings, ExposureSync
 from pivr180_device.preview import PreviewFrames
 from pivr180_device.slot import CameraSlot, LiveCameras
-from pivr180_device.status import StatusBoard
+from pivr180_device.status import Status, StatusBoard
 from pivr180_device.storage import CaptureStorage
 
 SCHEMA_DIR = Path(__file__).resolve().parents[2] / "schema"

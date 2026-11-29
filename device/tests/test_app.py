@@ -31,14 +31,13 @@ from pivr180_device.app import (
 from pivr180_device.app import main as capture_main
 from pivr180_device.atoms3.fake import FakeClock, FakeSerialLink
 from pivr180_device.atoms3.pyserial import DEFAULT_PORT
-from pivr180_device.button import Status
 from pivr180_device.camera import CameraPair, Controls, FrameMetadata
 from pivr180_device.camera.fake import FakeCamera, FakeFrame
 from pivr180_device.camera_settings import CameraSettingsControl, SettingsFile
 from pivr180_device.exposure import ExposureSync
 from pivr180_device.shutdown import ShutdownRequest
 from pivr180_device.slot import CameraSlot
-from pivr180_device.status import StatusBoard
+from pivr180_device.status import Status, StatusBoard
 from pivr180_device.storage import CaptureStorage
 
 AUTO = FrameMetadata(

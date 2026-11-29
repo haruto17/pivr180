@@ -14,7 +14,7 @@ from pivr180_device.aoa.pyusb import PyUsbBus
 from pivr180_device.aoa.session import AoaServices, AoaSession
 from pivr180_device.atoms3.base import SerialLink
 from pivr180_device.atoms3.pyserial import DEFAULT_PORT, open_serial_link
-from pivr180_device.button import ButtonShutter, Status
+from pivr180_device.button import ButtonShutter
 from pivr180_device.camera.base import CameraPair
 from pivr180_device.camera.picamera2 import open_camera_pair
 from pivr180_device.camera_settings import (
@@ -27,7 +27,7 @@ from pivr180_device.power import power_off
 from pivr180_device.preview import PreviewFrames
 from pivr180_device.shutdown import ShutdownRequest
 from pivr180_device.slot import CameraSlot, LiveCameras
-from pivr180_device.status import StatusBoard
+from pivr180_device.status import Status, StatusBoard
 from pivr180_device.storage import DEFAULT_CAPTURE_ROOT, CaptureStorage
 from pivr180_device.sync import SyncedPair, capture_synced_pair
 

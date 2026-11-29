@@ -4,10 +4,10 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from enum import StrEnum
 from typing import Self
 
 from pivr180_device.atoms3.base import SerialLink
+from pivr180_device.status import Status
 
 logger = logging.getLogger(__name__)
 
@@ -16,12 +16,6 @@ RELEASE = "release"
 SHUTDOWN_HOLD_S = 3.0
 RECONNECT_INTERVAL_S = 1.0
 STATUS_INTERVAL_S = 1.0
-
-
-class Status(StrEnum):
-    IDLE = "idle"
-    CAPTURING = "capturing"
-    ERROR = "error"
 
 
 @dataclass(frozen=True)

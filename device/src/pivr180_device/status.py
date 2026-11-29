@@ -3,15 +3,22 @@ import shutil
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from pivr180_device.button import Status
 from pivr180_device.storage import CaptureNotFoundError, CaptureStorage
 
 logger = logging.getLogger(__name__)
 
 UNKNOWN_ERROR = "an error occurred; see the Pi log"
+
+
+class Status(StrEnum):
+    IDLE = "idle"
+    CAPTURING = "capturing"
+    ERROR = "error"
+
 
 StatusMessage = dict[str, Any]
 StatusListener = Callable[[StatusMessage], None]

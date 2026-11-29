@@ -8,8 +8,7 @@ import pytest
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
-from pivr180_device.button import Status
-from pivr180_device.status import UNKNOWN_ERROR, StatusBoard, free_bytes
+from pivr180_device.status import UNKNOWN_ERROR, Status, StatusBoard, free_bytes
 from pivr180_device.storage import CaptureStorage
 
 AOA_SCHEMA_PATH = Path(__file__).resolve().parents[2] / "schema" / "aoa.schema.json"

@@ -12,8 +12,8 @@ from pivr180_device.button import (
     SHUTDOWN_HOLD_S,
     STATUS_INTERVAL_S,
     ButtonShutter,
-    Status,
 )
+from pivr180_device.status import Status
 
 
 class LinkOpener:
