@@ -26,18 +26,12 @@ Meta Quest 3 で立体視できる VR180 写真を撮る、持ち歩き可能な
        v
 [device: Pi 5]  --rsync(SSH)-->  [editor: Mac / Tauri]  --HTTPS(LAN)-->  [viewer: Quest 3 Browser / WebXR]
  撮影・記録のみ                   取り込み・補正・変換・配信              ギャラリー・VR180 立体表示
-       ^
-       | USB シリアル
-       v
-[firmware: AtomS3 Lite]
- シャッターボタン・状態 LED
 ```
 
 | コンポーネント | 実行環境 | 役割 |
 |---|---|---|
 | device | Raspberry Pi 5 | 左右の画像を撮影して保存する。変換処理は行わない |
-| firmware | AtomS3 Lite（USB で Pi 5 に接続） | シャッターボタンの押下・解放を device に送り、device から受け取った状態を RGB LED で表示する |
-| android | Android スマホ（USB で Pi 5 に接続） | 外出先で、ライブプレビュー・シャッター・撮影設定・撮影一覧と削除・シャットダウン・状態の確認を行う |
+| android | Android スマホ（USB で Pi 5 に接続） | 撮影中は常に Pi につなぎ、ライブプレビュー・シャッター・撮影設定・撮影一覧と削除・シャットダウン・状態の確認を行う |
 | editor | Mac（Tauri） | Pi から撮影データを取り込み、レンズの補正と VR180 形式への変換を行う。viewer の配信も担う |
 | viewer | Quest 3 Browser（WebXR） | 変換済みの写真を一覧表示し、VR180 として立体表示する |
 
@@ -46,7 +40,6 @@ Meta Quest 3 で立体視できる VR180 写真を撮る、持ち歩き可能な
 | ディレクトリ | 内容 |
 |---|---|
 | `device/` | Pi 側のソフトウェア（Python, uv） |
-| `firmware/` | AtomS3 Lite のファームウェア（PlatformIO ＋ Arduino, C++） |
 | `android/` | Android アプリ（Kotlin ＋ Jetpack Compose, Gradle） |
 | `editor/` | Mac 側のエディタ（Tauri: Rust ＋ Svelte/TS/Vite, pnpm） |
 | `viewer/` | Quest 3 用の WebXR ビューア（Svelte/TS/Vite ＋ Three.js, pnpm） |
@@ -87,20 +80,17 @@ git は空のディレクトリを記録しないため、各ディレクトリ�
   - カメラの識別子
   - ソフトウェアのバージョン
 
-### 物理 UI
+### 操作
 
-- USB でつないだ AtomS3 Lite のボタンをシャッターボタンにする。押すと撮影し、3 秒長押しすると安全にシャットダウンする。
-- AtomS3 Lite の RGB LED で、待機中・撮影中・エラーを知らせる。
-- AtomS3 Lite とは USB シリアルで通信する（[firmware](#firmware) を参照）。デバイスは `/dev/serial/by-id/` などの名前で固定して開く。
-- 3 秒長押しの判定は device 側で行う。AtomS3 Lite からはボタンの押下と解放だけを受け取る。
-- スマホがつながっていないときの状態表示は、AtomS3 Lite の LED だけで行う。
-- MVP は写真のみなので、写真／動画の切り替えスイッチは付けない。
+- 本体にはシャッターボタンや状態の表示を付けない。シャッター、シャットダウン、状態の確認は、AOA でつないだ Android アプリだけで行う（[0013](./adr/0013-retire-atoms3-lite-and-use-app-only.md)）。
+- 撮影中は、スマホを常に Pi につなぐ。スマホがないときは、撮影もシャットダウンもできない。自宅では SSH でつないでシャットダウンできる。
+- 撮影ソフトは、既定でアプリからのシャッターを待つ（`--shutter app`）。開発用に、標準入力をシャッターにできる（`--shutter stdin`）。
 
 ### スマホアプリ（AOA）
 
-- Pi 5 の USB-A をホスト、Android スマホをアクセサリとし、Android Open Accessory（AOA）でつなぐ。スマホは Pi から給電される。
+- Pi 5 の USB-A をホスト、Android スマホをアクセサリとし、Android Open Accessory（AOA）でつなぐ。スマホは Pi から給電される。USB-A につなぐのはスマホだけとする。
 - 撮影ソフトのプロセス内のスレッドで AOA を扱う。USB は pyusb で扱い、root でないユーザーでアクセスできるように udev ルールを用意する。
-- アプリからのシャッターは、AtomS3 Lite のボタンと同じく、キューで撮影のトリガーに合流させる。
+- アプリからのシャッターは、開発用の標準入力と同じく、キューで撮影のトリガーに合流させる。
 - 機能:
   - ライブプレビュー: 左右を並べた 640x480×2 の映像を、JPEG 品質 70、最大 5fps で送る。撮影中も止めない
   - シャッター
@@ -119,28 +109,8 @@ git は空のディレクトリを記録しないため、各ディレクトリ�
 
 ### 運用
 
-- 撮影ソフトは systemd で自動起動し、撮影できる状態になったら AtomS3 Lite の LED で知らせる。
+- 撮影ソフトは systemd で自動起動し、撮影できる状態になったらアプリの状態表示で知らせる。
 - editor へ取り込んだ後も、Pi 側のデータは既定では消さない。削除はスマホアプリから手動で行うか、editor の「取り込み後に削除」オプションを使う。
-
-## firmware
-
-実行環境: M5Stack AtomS3 Lite（仕様は [device_specs.md](./device_specs.md) を参照）
-
-### 言語・環境
-
-- PlatformIO ＋ Arduino（C++）で作る。
-
-### Pi との通信
-
-- USB シリアル（CDC）で、1 行 1 メッセージのテキストをやりとりする。メッセージの具体的な書式は `firmware/` に文書化する。
-- AtomS3 Lite → Pi: ボタンの押下と解放だけを送る。長押しの判定は Pi 側で行う。
-- Pi → AtomS3 Lite: 状態（待機中・撮影中・エラー）を一定の間隔で送る。これをハートビートとする。
-
-### 表示
-
-- 受け取った状態を、RGB LED の色と点滅に変換して表示する。
-- Pi から最初のメッセージを受け取るまでは、ファームウェア単体で起動中の表示を行う。
-- メッセージを受け取った後に一定時間メッセージが来なければ、切断の表示にする。シャットダウン後も USB 給電が続く場合に、古い表示を残さないため。
 
 ## editor
 
@@ -208,9 +178,7 @@ git は空のディレクトリを記録しないため、各ディレクトリ�
   - Pi 5 の下側に取り付けるため、筐体内の部品配置はこれを前提にする。
   - M.2 M-key の 2230〜2280 に対応する。
 - USB-C PD モバイルバッテリー（機種は選定中。5V/5A 出力に対応したものを優先する）
-  - Pi 5 は 5V/5A を出せると確認できない電源につながると、USB 端子の出力を 600mA に制限する。MVP で USB につなぐのは AtomS3 Lite と、外出先でつなぐ Android スマホで、この 600mA の枠を分け合う。NVMe は PCIe で接続するので、この制限を受けない。撮影中に電圧が下がらないかを実機で確認する。
-- M5Stack AtomS3 Lite（シャッターボタン兼状態 LED）
-- AtomS3 Lite と Pi 5 をつなぐ短い USB ケーブル（USB Type-C ⇔ USB Type-A）
+  - Pi 5 は 5V/5A を出せると確認できない電源につながると、USB 端子の出力を 600mA に制限する。MVP で USB につなぐのは Android スマホだけなので、この 600mA の枠をスマホだけが使う。NVMe は PCIe で接続するので、この制限を受けない。撮影中に電圧が下がらないかを実機で確認する。
 - Android スマホと Pi 5 をつなぐ USB ケーブル（USB Type-C ⇔ USB Type-A）
 - 1/4" 三脚ナット
 - M2.5 ネジ類
@@ -229,20 +197,15 @@ git は空のディレクトリを記録しないため、各ディレクトリ�
   - 外観は Blender 上で手作業でモデリングして仕上げる。
 - Bambu Lab A1（FDM, 造形サイズ 256mm 角）で印刷する。
 - バッテリーは筐体に固定し、交換できるようにする。
-- AtomS3 Lite は、ボタンを押せて LED が見える位置に、背面の M2 ネジ穴などで固定する。Pi 5 とつなぐ USB ケーブルの通り道を設ける。
-
-### 配線図
-
-- AtomS3 Lite の取り付け位置と、Pi 5 との USB 接続（使う USB 端子、ケーブルの長さと取り回し）を記載する。GPIO は使わない。
+- Android スマホとつなぐ USB ケーブルを、Pi 5 の USB-A に挿せるようにする。
 
 ## テスト方針
 
 | 対象 | 方針 |
 |---|---|
-| device | カメラ部分と、AtomS3 Lite・スマホとの通信を抽象化し、Fake に差し替えて Mac 上の pytest で検証する |
+| device | カメラ部分と、スマホとの通信を抽象化し、Fake に差し替えて Mac 上の pytest で検証する |
 | android | JUnit の単体テストと ktlint（または detekt）。AOA のフレームの組み立てと分解、`schema/` の例の読み込みを検証する |
 | schema | pytest で、例がスキーマに合うこと、合わない例が弾かれることを検証する |
-| firmware | ハードウェアに依存しないロジック（メッセージの解釈、状態と表示の対応、ハートビートのタイムアウト）を分離し、PlatformIO の native 環境の単体テストで Mac 上で検証する |
 | editor | Rust の単体テストで、合成した魚眼画像を使って変換の精度を検証する。フロントエンドは Vitest |
 | viewer | Vitest |
 
@@ -273,3 +236,4 @@ git は空のディレクトリを記録しないため、各ディレクトリ�
 - [0010. 撮影結果は SPI ディスプレイ Adafruit 4313 で本体に表示して確認する](./adr/0010-spi-display-for-last-capture-and-status.md)
 - [0011. AOA でつないだ Android アプリからカメラを操作する](./adr/0011-control-camera-from-android-app-over-aoa.md)
 - [0012. 動画撮影の方式](./adr/0012-video-capture-method.md)
+- [0013. AtomS3 Lite を廃止し、撮影の操作と状態の確認をアプリだけで行う](./adr/0013-retire-atoms3-lite-and-use-app-only.md)
