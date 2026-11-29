@@ -2,6 +2,7 @@ package io.github.haruto17.pivr180.ui
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -29,5 +30,25 @@ class WindowLayoutTest {
     @Test
     fun `the gallery shows two columns in landscape`() {
         assertEquals(2, galleryColumns(landscape = true))
+    }
+
+    @Test
+    fun `back in the portrait gallery while selecting exits the selection`() {
+        assertEquals(GalleryBack.EXIT_SELECTION, galleryBack(landscape = false, selecting = true))
+    }
+
+    @Test
+    fun `back in the landscape gallery while selecting exits the selection`() {
+        assertEquals(GalleryBack.EXIT_SELECTION, galleryBack(landscape = true, selecting = true))
+    }
+
+    @Test
+    fun `back in the landscape gallery returns to the camera`() {
+        assertEquals(GalleryBack.TO_CAMERA, galleryBack(landscape = true, selecting = false))
+    }
+
+    @Test
+    fun `back in the portrait gallery is left to the system`() {
+        assertNull(galleryBack(landscape = false, selecting = false))
     }
 }

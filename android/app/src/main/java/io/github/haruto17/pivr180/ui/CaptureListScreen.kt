@@ -101,8 +101,14 @@ fun CaptureListScreen(
         selected = emptySet()
     }
 
-    BackHandler(enabled = landscape && !selecting, onBack = onBack)
-    BackHandler(enabled = selecting, onBack = ::stopSelecting)
+    val back = galleryBack(landscape, selecting)
+    BackHandler(enabled = back != null) {
+        when (back) {
+            GalleryBack.EXIT_SELECTION -> stopSelecting()
+            GalleryBack.TO_CAMERA -> onBack()
+            null -> Unit
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         GalleryHeader(
