@@ -80,6 +80,7 @@ class MainActivity : ComponentActivity() {
                                         onVisibleCapturesChanged = viewModel::showCaptures,
                                         onDelete = viewModel::deleteCapture,
                                         onDismissNotice = viewModel::dismissCaptureListNotice,
+                                        landscape = landscape,
                                     )
                                 }
                             }

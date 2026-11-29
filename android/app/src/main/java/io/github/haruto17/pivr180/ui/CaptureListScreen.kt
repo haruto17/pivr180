@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -15,9 +16,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -71,13 +74,14 @@ fun CaptureListScreen(
     onVisibleCapturesChanged: (List<String>) -> Unit,
     onDelete: (String) -> Unit,
     onDismissNotice: () -> Unit,
+    landscape: Boolean = false,
 ) {
     var selecting by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf(emptySet<String>()) }
     var confirmingDelete by rememberSaveable { mutableStateOf(false) }
     val items = state.items.orEmpty()
     val selectedIds = items.map { it.summary.id }.filter { it in selected }
-    val listState = rememberLazyListState()
+    val listState = rememberLazyGridState()
     val currentOnVisibleCapturesChanged by rememberUpdatedState(onVisibleCapturesChanged)
     LaunchedEffect(Unit) { onRefresh() }
     LaunchedEffect(listState) {
@@ -113,14 +117,20 @@ fun CaptureListScreen(
             )
         }
         Box(modifier = Modifier.weight(1f)) {
-            LazyColumn(
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(galleryColumns(landscape)),
                 state = listState,
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
                 groupByCaptureDate(items) { it.summary.id }.forEach { group ->
-                    item(key = "header:${group.date ?: "undated"}", contentType = DATE_HEADER) {
+                    item(
+                        key = "header:${group.date ?: "undated"}",
+                        span = { GridItemSpan(maxLineSpan) },
+                        contentType = DATE_HEADER,
+                    ) {
                         Text(
                             text = group.date?.let(::formatCaptureDate) ?: stringResource(R.string.gallery_undated),
                             style = MaterialTheme.typography.titleSmall,
@@ -384,30 +394,34 @@ private fun SelectionMark(
 }
 
 @Preview
+@Preview(widthDp = 800, heightDp = 360)
 @Composable
 private fun CaptureListScreenPreview() {
     Pivr180Theme {
         Surface {
-            CaptureListScreen(
-                state =
-                    CaptureListState(
-                        items =
-                            listOf(
-                                CaptureListItem(CaptureSummary("20261128-155947-000", complete = true, syncWarning = true)),
-                                CaptureListItem(
-                                    CaptureSummary("20261128-154506-000", complete = false, syncWarning = null),
-                                    right = Thumbnail.Unavailable("capture_not_found: no right image"),
-                                    deleting = true,
+            BoxWithConstraints {
+                CaptureListScreen(
+                    state =
+                        CaptureListState(
+                            items =
+                                listOf(
+                                    CaptureListItem(CaptureSummary("20261128-155947-000", complete = true, syncWarning = true)),
+                                    CaptureListItem(
+                                        CaptureSummary("20261128-154506-000", complete = false, syncWarning = null),
+                                        right = Thumbnail.Unavailable("capture_not_found: no right image"),
+                                        deleting = true,
+                                    ),
+                                    CaptureListItem(CaptureSummary("20261127-102228-000", complete = true, syncWarning = false)),
                                 ),
-                                CaptureListItem(CaptureSummary("20261127-102228-000", complete = true, syncWarning = false)),
-                            ),
-                        notice = CaptureListNotice(CaptureListNoticeKind.DELETE_FAILED, "20261128-154506-000", "internal_error: busy"),
-                    ),
-                onRefresh = {},
-                onVisibleCapturesChanged = {},
-                onDelete = {},
-                onDismissNotice = {},
-            )
+                            notice = CaptureListNotice(CaptureListNoticeKind.DELETE_FAILED, "20261128-154506-000", "internal_error: busy"),
+                        ),
+                    onRefresh = {},
+                    onVisibleCapturesChanged = {},
+                    onDelete = {},
+                    onDismissNotice = {},
+                    landscape = isLandscape(maxWidth.value, maxHeight.value),
+                )
+            }
         }
     }
 }
