@@ -93,6 +93,7 @@ fun CaptureScreen(
 ) {
     var confirmingShutdown by rememberSaveable { mutableStateOf(false) }
     var dismissedSyncWarning by rememberSaveable { mutableStateOf<String?>(null) }
+    var settingTab by rememberSaveable { mutableStateOf(SettingTab.EXPOSURE) }
     LaunchedEffect(Unit) { onLoadSettings() }
     val status = state.status
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -132,7 +133,14 @@ fun CaptureScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        SettingsPanel(state.settings, onLoadSettings, onChangeSettings, Modifier.fillMaxWidth())
+                        SettingsPanel(
+                            state = state.settings,
+                            tab = settingTab,
+                            onSelectTab = { settingTab = it },
+                            onLoad = onLoadSettings,
+                            onChange = onChangeSettings,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                         ModeToggle(state.mode)
                     }
                 }

@@ -25,7 +25,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,7 +45,7 @@ import io.github.haruto17.pivr180.protocol.WhiteBalance
 import io.github.haruto17.pivr180.ui.theme.Pivr180Theme
 import kotlin.math.roundToInt
 
-private enum class SettingTab(
+internal enum class SettingTab(
     @param:StringRes val title: Int,
 ) {
     EXPOSURE(R.string.setting_exposure),
@@ -55,13 +54,14 @@ private enum class SettingTab(
 }
 
 @Composable
-fun SettingsPanel(
+internal fun SettingsPanel(
     state: SettingsState,
+    tab: SettingTab,
+    onSelectTab: (SettingTab) -> Unit,
     onLoad: () -> Unit,
     onChange: (CameraSettings) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var tab by rememberSaveable { mutableStateOf(SettingTab.EXPOSURE) }
     val settings = (state as? SettingsState.Loaded)?.settings
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         when (state) {
@@ -110,7 +110,7 @@ fun SettingsPanel(
                     title = stringResource(it.title),
                     value = settings?.let { loaded -> cardValue(it, loaded) } ?: stringResource(R.string.setting_unknown),
                     selected = it == tab,
-                    onClick = { tab = it },
+                    onClick = { onSelectTab(it) },
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -451,6 +451,8 @@ private fun SettingsPanelPreview() {
                         CameraSettings(0.0, WhiteBalance.DAYLIGHT, 1.0, ExposureMode.AUTO, 4000, 4.0),
                         result = SaveResult.Failed("cameras_not_ready: cameras are not ready"),
                     ),
+                tab = SettingTab.EXPOSURE,
+                onSelectTab = {},
                 onLoad = {},
                 onChange = {},
                 modifier = Modifier.padding(16.dp),
