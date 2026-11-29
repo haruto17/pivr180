@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">pivr180</string>
-    <string name="state_disconnected">Pi とつながっていません。ケーブルを挿してください。</string>
-    <string name="state_connecting">Pi に接続しています…</string>
-    <string name="state_connected">Pi とつながりました（撮影ソフト %1$s）</string>
-    <string name="state_failed">Pi に接続できません: %1$s</string>
-    <string name="shut_down">Pi をシャットダウンしました。</string>
+    <string name="state_disconnected">Not connected to the Pi. Plug in the cable.</string>
+    <string name="state_connecting">Connecting to the Pi…</string>
+    <string name="state_connected">Connected to the Pi (capture software %1$s)</string>
+    <string name="state_failed">Can\'t connect to the Pi: %1$s</string>
+    <string name="shut_down">The Pi has shut down.</string>
     <string name="destination_camera">Camera</string>
     <string name="destination_gallery">Gallery</string>
     <string name="status_waiting">Waiting for the Pi…</string>
