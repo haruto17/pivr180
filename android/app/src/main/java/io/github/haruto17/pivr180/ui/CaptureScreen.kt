@@ -78,6 +78,7 @@ import io.github.haruto17.pivr180.ui.theme.Pivr180Theme
 
 private const val PREVIEW_ASPECT_RATIO = 1280f / 480f
 private const val OVERLAY_ALPHA = 0.55f
+private const val PREVIEW_MAX_HEIGHT_FRACTION = 0.4f
 
 @Composable
 fun CaptureScreen(
@@ -94,37 +95,50 @@ fun CaptureScreen(
     var dismissedSyncWarning by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { onLoadSettings() }
     val status = state.status
-    Column(modifier = Modifier.fillMaxSize()) {
-        StatusRow(state, onShutdown = { confirmingShutdown = true })
-        LivePreview(preview)
-        Column(
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
-        ) {
-            if (status?.state == DeviceState.ERROR) {
-                NoticeBanner(stringResource(R.string.device_error, status.errorMessage.orEmpty()), onDismiss = null)
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val previewWidth = cappedPreviewWidth(maxWidth.value, maxHeight.value, PREVIEW_ASPECT_RATIO, PREVIEW_MAX_HEIGHT_FRACTION).dp
+        Column(modifier = Modifier.fillMaxSize()) {
+            StatusRow(state, onShutdown = { confirmingShutdown = true })
+            LivePreview(
+                preview,
+                Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .width(previewWidth),
+            )
+            BoxWithConstraints(modifier = Modifier.weight(1f)) {
+                Column(
+                    verticalArrangement = Arrangement.SpaceBetween,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier =
+                        Modifier
+                            .verticalScroll(rememberScrollState())
+                            .heightIn(min = maxHeight)
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(bottom = 12.dp),
+                    ) {
+                        if (status?.state == DeviceState.ERROR) {
+                            NoticeBanner(stringResource(R.string.device_error, status.errorMessage.orEmpty()), onDismiss = null)
+                        }
+                        state.notice?.let { NoticeBanner(stringResource(noticeText(it.kind), it.detail), onDismissNotice) }
+                        val lastCapture = status?.lastCapture
+                        if (lastCapture?.syncWarning == true && lastCapture.id != dismissedSyncWarning) {
+                            NoticeBanner(stringResource(R.string.sync_warning), onDismiss = { dismissedSyncWarning = lastCapture.id })
+                        }
+                    }
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        SettingsPanel(state.settings, onLoadSettings, onChangeSettings, Modifier.fillMaxWidth())
+                        ModeToggle(state.mode)
+                    }
+                }
             }
-            state.notice?.let { NoticeBanner(stringResource(noticeText(it.kind), it.detail), onDismissNotice) }
-            val lastCapture = status?.lastCapture
-            if (lastCapture?.syncWarning == true && lastCapture.id != dismissedSyncWarning) {
-                NoticeBanner(stringResource(R.string.sync_warning), onDismiss = { dismissedSyncWarning = lastCapture.id })
-            }
+            ShutterRow(state, onShutter, onOpenGallery)
         }
-        BoxWithConstraints(modifier = Modifier.weight(1f)) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier =
-                    Modifier
-                        .verticalScroll(rememberScrollState())
-                        .heightIn(min = maxHeight)
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-            ) {
-                SettingsPanel(state.settings, onLoadSettings, onChangeSettings, Modifier.fillMaxWidth())
-                ModeToggle(state.mode)
-            }
-        }
-        ShutterRow(state, onShutter, onOpenGallery)
     }
     if (confirmingShutdown) {
         AlertDialog(
@@ -222,11 +236,13 @@ private fun StatusPill(state: CaptureState<ImageBitmap>) {
 }
 
 @Composable
-private fun LivePreview(preview: ImageBitmap?) {
+private fun LivePreview(
+    preview: ImageBitmap?,
+    modifier: Modifier,
+) {
     Box(
         modifier =
-            Modifier
-                .fillMaxWidth()
+            modifier
                 .aspectRatio(PREVIEW_ASPECT_RATIO)
                 .background(Color.Black),
         contentAlignment = Alignment.Center,
