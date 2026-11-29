@@ -78,7 +78,7 @@ import io.github.haruto17.pivr180.ui.theme.Pivr180Theme
 
 private const val PREVIEW_ASPECT_RATIO = 1280f / 480f
 private const val OVERLAY_ALPHA = 0.55f
-private const val PREVIEW_MAX_HEIGHT_FRACTION = 0.4f
+private const val LANDSCAPE_SETTINGS_WEIGHT = 0.6f
 
 @Composable
 fun CaptureScreen(
@@ -90,21 +90,92 @@ fun CaptureScreen(
     onLoadSettings: () -> Unit,
     onChangeSettings: (CameraSettings) -> Unit,
     onOpenGallery: () -> Unit,
+    landscape: Boolean = false,
 ) {
     var confirmingShutdown by rememberSaveable { mutableStateOf(false) }
     var dismissedSyncWarning by rememberSaveable { mutableStateOf<String?>(null) }
+    var settingTab by rememberSaveable { mutableStateOf(SettingTab.EXPOSURE) }
     LaunchedEffect(Unit) { onLoadSettings() }
     val status = state.status
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val previewWidth = cappedPreviewWidth(maxWidth.value, maxHeight.value, PREVIEW_ASPECT_RATIO, PREVIEW_MAX_HEIGHT_FRACTION).dp
+    val banners: @Composable () -> Unit = {
+        if (status?.state == DeviceState.ERROR) {
+            NoticeBanner(stringResource(R.string.device_error, status.errorMessage.orEmpty()), onDismiss = null)
+        }
+        state.notice?.let { NoticeBanner(stringResource(noticeText(it.kind), it.detail), onDismissNotice) }
+        val lastCapture = status?.lastCapture
+        if (lastCapture?.syncWarning == true && lastCapture.id != dismissedSyncWarning) {
+            NoticeBanner(stringResource(R.string.sync_warning), onDismiss = { dismissedSyncWarning = lastCapture.id })
+        }
+    }
+    val settingsPanel: @Composable (Modifier) -> Unit = { modifier ->
+        SettingsPanel(
+            state = state.settings,
+            tab = settingTab,
+            onSelectTab = { settingTab = it },
+            onLoad = onLoadSettings,
+            onChange = onChangeSettings,
+            modifier = modifier,
+            landscape = landscape,
+        )
+    }
+    if (landscape) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            modifier =
+                Modifier
+                    .fillMaxSize()
+                    .padding(end = 16.dp, bottom = 12.dp),
+        ) {
+            Column(
+                modifier =
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+            ) {
+                StatusRow(state, onShutdown = { confirmingShutdown = true })
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier =
+                        Modifier
+                            .verticalScroll(rememberScrollState())
+                            .padding(start = 16.dp),
+                ) {
+                    banners()
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier =
+                        Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, top = 8.dp),
+                ) {
+                    LivePreview(preview, Modifier.clip(RoundedCornerShape(16.dp)))
+                }
+            }
+            settingsPanel(
+                Modifier
+                    .weight(LANDSCAPE_SETTINGS_WEIGHT)
+                    .fillMaxHeight()
+                    .padding(top = 12.dp),
+            )
+            Column(
+                verticalArrangement = Arrangement.SpaceBetween,
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier =
+                    Modifier
+                        .fillMaxHeight()
+                        .padding(top = 12.dp),
+            ) {
+                ModeToggle(state.mode, vertical = true)
+                ShutterButton(enabled = state.canShutter, onClick = onShutter)
+                LastCaptureButton(state.lastCapture, onOpenGallery)
+            }
+        }
+    } else {
         Column(modifier = Modifier.fillMaxSize()) {
             StatusRow(state, onShutdown = { confirmingShutdown = true })
-            LivePreview(
-                preview,
-                Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .width(previewWidth),
-            )
+            LivePreview(preview, Modifier.fillMaxWidth())
             BoxWithConstraints(modifier = Modifier.weight(1f)) {
                 Column(
                     verticalArrangement = Arrangement.SpaceBetween,
@@ -119,21 +190,14 @@ fun CaptureScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.padding(bottom = 12.dp),
                     ) {
-                        if (status?.state == DeviceState.ERROR) {
-                            NoticeBanner(stringResource(R.string.device_error, status.errorMessage.orEmpty()), onDismiss = null)
-                        }
-                        state.notice?.let { NoticeBanner(stringResource(noticeText(it.kind), it.detail), onDismissNotice) }
-                        val lastCapture = status?.lastCapture
-                        if (lastCapture?.syncWarning == true && lastCapture.id != dismissedSyncWarning) {
-                            NoticeBanner(stringResource(R.string.sync_warning), onDismiss = { dismissedSyncWarning = lastCapture.id })
-                        }
+                        banners()
                     }
                     Column(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        SettingsPanel(state.settings, onLoadSettings, onChangeSettings, Modifier.fillMaxWidth())
-                        ModeToggle(state.mode)
+                        settingsPanel(Modifier.fillMaxWidth())
+                        ModeToggle(state.mode, vertical = false)
                     }
                 }
             }
@@ -327,13 +391,17 @@ private fun noticeText(kind: NoticeKind): Int =
     }
 
 @Composable
-private fun ModeToggle(mode: ModeState) {
+private fun ModeToggle(
+    mode: ModeState,
+    vertical: Boolean,
+) {
     SegmentedControl(
         options = listOf(stringResource(R.string.mode_photo), stringResource(R.string.mode_video)),
         selected = if (mode == ModeState.Known(CaptureMode.PHOTO)) 0 else null,
         onSelect = {},
         enabled = { it == 0 },
         fill = false,
+        vertical = vertical,
     )
 }
 
@@ -423,38 +491,42 @@ private fun ShutterButton(
 }
 
 @Preview(heightDp = 800)
+@Preview(widthDp = 800, heightDp = 360)
 @Composable
 private fun CaptureScreenPreview() {
     Pivr180Theme {
         Surface {
-            CaptureScreen(
-                state =
-                    CaptureState(
-                        status =
-                            Status(
-                                DeviceState.IDLE,
-                                captureCount = 6,
-                                freeBytes = 466_000_000_000,
-                                lastCapture = LastCapture("20261128-155947-000", true),
-                            ),
-                        mode = ModeState.Known(CaptureMode.PHOTO),
-                        lastCapture =
-                            LastCaptureThumbnails(
-                                "20261128-155947-000",
-                                Thumbnail.Loading,
-                                Thumbnail.Unavailable("capture_not_found"),
-                            ),
-                        notice = Notice(NoticeKind.SHUTTER_FAILED, "cameras_not_ready: cameras are not ready"),
-                        settings = SettingsState.Loaded(CameraSettings(0.0, WhiteBalance.DAYLIGHT, 1.0, ExposureMode.AUTO, 4000, 4.0)),
-                    ),
-                preview = null,
-                onShutter = {},
-                onShutdown = {},
-                onDismissNotice = {},
-                onLoadSettings = {},
-                onChangeSettings = {},
-                onOpenGallery = {},
-            )
+            BoxWithConstraints {
+                CaptureScreen(
+                    state =
+                        CaptureState(
+                            status =
+                                Status(
+                                    DeviceState.IDLE,
+                                    captureCount = 6,
+                                    freeBytes = 466_000_000_000,
+                                    lastCapture = LastCapture("20261128-155947-000", true),
+                                ),
+                            mode = ModeState.Known(CaptureMode.PHOTO),
+                            lastCapture =
+                                LastCaptureThumbnails(
+                                    "20261128-155947-000",
+                                    Thumbnail.Loading,
+                                    Thumbnail.Unavailable("capture_not_found"),
+                                ),
+                            notice = Notice(NoticeKind.SHUTTER_FAILED, "cameras_not_ready: cameras are not ready"),
+                            settings = SettingsState.Loaded(CameraSettings(0.0, WhiteBalance.DAYLIGHT, 1.0, ExposureMode.AUTO, 4000, 4.0)),
+                        ),
+                    preview = null,
+                    onShutter = {},
+                    onShutdown = {},
+                    onDismissNotice = {},
+                    onLoadSettings = {},
+                    onChangeSettings = {},
+                    onOpenGallery = {},
+                    landscape = isLandscape(maxWidth.value, maxHeight.value),
+                )
+            }
         }
     }
 }

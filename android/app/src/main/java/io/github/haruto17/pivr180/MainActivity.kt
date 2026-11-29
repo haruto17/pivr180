@@ -49,7 +49,7 @@ class MainActivity : ComponentActivity() {
                     }
 
                     is AppScreen.Capture -> {
-                        MainScreen { destination, navigate ->
+                        MainScreen { destination, landscape, navigate ->
                             when (destination) {
                                 Destination.CAMERA -> {
                                     DisposableEffect(Unit) {
@@ -69,6 +69,7 @@ class MainActivity : ComponentActivity() {
                                         onLoadSettings = viewModel::loadSettings,
                                         onChangeSettings = viewModel::changeSettings,
                                         onOpenGallery = { navigate(Destination.GALLERY) },
+                                        landscape = landscape,
                                     )
                                 }
 
@@ -79,6 +80,8 @@ class MainActivity : ComponentActivity() {
                                         onVisibleCapturesChanged = viewModel::showCaptures,
                                         onDelete = viewModel::deleteCapture,
                                         onDismissNotice = viewModel::dismissCaptureListNotice,
+                                        landscape = landscape,
+                                        onBack = { navigate(Destination.CAMERA) },
                                     )
                                 }
                             }

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -25,7 +26,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,74 +46,120 @@ import io.github.haruto17.pivr180.protocol.WhiteBalance
 import io.github.haruto17.pivr180.ui.theme.Pivr180Theme
 import kotlin.math.roundToInt
 
-private enum class SettingTab(
+internal enum class SettingTab(
     @param:StringRes val title: Int,
+    @param:StringRes val shortTitle: Int,
 ) {
-    EXPOSURE(R.string.setting_exposure),
-    WHITE_BALANCE(R.string.setting_white_balance),
-    CONTRAST(R.string.setting_contrast),
+    EXPOSURE(R.string.setting_exposure, R.string.setting_exposure),
+    WHITE_BALANCE(R.string.setting_white_balance, R.string.setting_white_balance_short),
+    CONTRAST(R.string.setting_contrast, R.string.setting_contrast),
 }
 
 @Composable
-fun SettingsPanel(
+internal fun SettingsPanel(
     state: SettingsState,
+    tab: SettingTab,
+    onSelectTab: (SettingTab) -> Unit,
     onLoad: () -> Unit,
     onChange: (CameraSettings) -> Unit,
     modifier: Modifier = Modifier,
+    landscape: Boolean = false,
 ) {
-    var tab by rememberSaveable { mutableStateOf(SettingTab.EXPOSURE) }
     val settings = (state as? SettingsState.Loaded)?.settings
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        when (state) {
-            SettingsState.NotLoaded, SettingsState.Loading -> {
-                PanelMessage(stringResource(R.string.settings_loading))
-            }
-
-            is SettingsState.Unavailable -> {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    PanelMessage(
-                        text = stringResource(unavailableText(state.reason), state.detail),
-                        error = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = onLoad) {
-                        Text(stringResource(R.string.settings_reload), fontWeight = FontWeight.Bold)
-                    }
+        if (landscape) {
+            SettingCards(settings, tab, onSelectTab, shortTitles = true)
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier =
+                        Modifier
+                            .verticalScroll(rememberScrollState())
+                            .padding(16.dp),
+                ) {
+                    SettingContent(state, tab, onLoad, onChange)
                 }
             }
+        } else {
+            SettingContent(state, tab, onLoad, onChange)
+            SettingCards(settings, tab, onSelectTab, shortTitles = false)
+        }
+    }
+}
 
-            is SettingsState.Loaded -> {
-                when (tab) {
-                    SettingTab.EXPOSURE -> {
-                        ExposurePanel(state.settings, onChange)
-                    }
+@Composable
+private fun SettingContent(
+    state: SettingsState,
+    tab: SettingTab,
+    onLoad: () -> Unit,
+    onChange: (CameraSettings) -> Unit,
+) {
+    when (state) {
+        SettingsState.NotLoaded, SettingsState.Loading -> {
+            PanelMessage(stringResource(R.string.settings_loading))
+        }
 
-                    SettingTab.WHITE_BALANCE -> {
-                        WhiteBalancePanel(
-                            state.settings.whiteBalance,
-                        ) { onChange(state.settings.copy(whiteBalance = it)) }
-                    }
-
-                    SettingTab.CONTRAST -> {
-                        ContrastPanel(state.settings.contrast) { onChange(state.settings.copy(contrast = it)) }
-                    }
-                }
-                val result = state.result
-                if (result is SaveResult.Failed) {
-                    PanelMessage(stringResource(R.string.settings_save_failed, result.detail), error = true)
+        is SettingsState.Unavailable -> {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                PanelMessage(
+                    text = stringResource(unavailableText(state.reason), state.detail),
+                    error = true,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onLoad) {
+                    Text(stringResource(R.string.settings_reload), fontWeight = FontWeight.Bold)
                 }
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SettingTab.entries.forEach {
-                SettingCard(
-                    title = stringResource(it.title),
-                    value = settings?.let { loaded -> cardValue(it, loaded) } ?: stringResource(R.string.setting_unknown),
-                    selected = it == tab,
-                    onClick = { tab = it },
-                    modifier = Modifier.weight(1f),
-                )
+
+        is SettingsState.Loaded -> {
+            when (tab) {
+                SettingTab.EXPOSURE -> {
+                    ExposurePanel(state.settings, onChange)
+                }
+
+                SettingTab.WHITE_BALANCE -> {
+                    WhiteBalancePanel(
+                        state.settings.whiteBalance,
+                    ) { onChange(state.settings.copy(whiteBalance = it)) }
+                }
+
+                SettingTab.CONTRAST -> {
+                    ContrastPanel(state.settings.contrast) { onChange(state.settings.copy(contrast = it)) }
+                }
             }
+            val result = state.result
+            if (result is SaveResult.Failed) {
+                PanelMessage(stringResource(R.string.settings_save_failed, result.detail), error = true)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingCards(
+    settings: CameraSettings?,
+    tab: SettingTab,
+    onSelectTab: (SettingTab) -> Unit,
+    shortTitles: Boolean,
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        SettingTab.entries.forEach {
+            SettingCard(
+                title = stringResource(if (shortTitles) it.shortTitle else it.title),
+                value = settings?.let { loaded -> cardValue(it, loaded) } ?: stringResource(R.string.setting_unknown),
+                selected = it == tab,
+                onClick = { onSelectTab(it) },
+                modifier = Modifier.weight(1f),
+            )
         }
     }
 }
@@ -451,6 +497,8 @@ private fun SettingsPanelPreview() {
                         CameraSettings(0.0, WhiteBalance.DAYLIGHT, 1.0, ExposureMode.AUTO, 4000, 4.0),
                         result = SaveResult.Failed("cameras_not_ready: cameras are not ready"),
                     ),
+                tab = SettingTab.EXPOSURE,
+                onSelectTab = {},
                 onLoad = {},
                 onChange = {},
                 modifier = Modifier.padding(16.dp),

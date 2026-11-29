@@ -43,6 +43,7 @@
     <string name="shutdown_confirm">Shut down</string>
     <string name="setting_exposure">Exposure</string>
     <string name="setting_white_balance">White balance</string>
+    <string name="setting_white_balance_short">WB</string>
     <string name="setting_contrast">Contrast</string>
     <string name="setting_unknown">—</string>
     <string name="exposure_mode_auto">Auto</string>
@@ -66,6 +67,7 @@
     <string name="settings_save_unconfirmed">Settings were sent but the Pi didn\'t answer (%1$s). Reload to see what it uses.</string>
     <string name="settings_reload">Reload</string>
     <string name="settings_save_failed">Couldn\'t change settings: %1$s. Restored the Pi\'s settings.</string>
+    <string name="gallery_back">Back to camera</string>
     <string name="gallery_refresh">Refresh</string>
     <string name="gallery_select">Select</string>
     <string name="gallery_selected">%1$d selected</string>

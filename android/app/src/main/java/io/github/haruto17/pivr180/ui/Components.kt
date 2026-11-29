@@ -4,11 +4,14 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -87,38 +90,56 @@ internal fun SegmentedControl(
     modifier: Modifier = Modifier,
     enabled: (Int) -> Boolean = { true },
     fill: Boolean = true,
+    vertical: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
-    Row(
-        modifier =
-            modifier
-                .selectableGroup()
-                .clip(RoundedCornerShape(14.dp))
-                .background(colors.surfaceContainer)
-                .border(1.dp, colors.outline, RoundedCornerShape(14.dp))
-                .padding(4.dp),
-    ) {
-        options.forEachIndexed { index, option ->
-            val isSelected = index == selected
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier =
-                    Modifier
-                        .then(if (fill) Modifier.weight(1f) else Modifier)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (isSelected) colors.onSurface else Color.Transparent)
-                        .selectable(selected = isSelected, enabled = enabled(index), role = Role.Tab) { onSelect(index) }
-                        .alpha(if (enabled(index)) 1f else DISABLED_ALPHA)
-                        .padding(horizontal = 20.dp, vertical = 10.dp),
-            ) {
-                Text(
-                    text = option,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = if (isSelected) colors.surface else colors.onSurfaceVariant,
-                )
+    val container =
+        modifier
+            .selectableGroup()
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.surfaceContainer)
+            .border(1.dp, colors.outline, RoundedCornerShape(14.dp))
+            .padding(4.dp)
+    if (vertical) {
+        Column(modifier = container.width(IntrinsicSize.Max)) {
+            options.forEachIndexed { index, option ->
+                Segment(option, index == selected, enabled(index), { onSelect(index) }, Modifier.fillMaxWidth())
             }
         }
+    } else {
+        Row(modifier = container) {
+            options.forEachIndexed { index, option ->
+                Segment(option, index == selected, enabled(index), { onSelect(index) }, if (fill) Modifier.weight(1f) else Modifier)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Segment(
+    option: String,
+    selected: Boolean,
+    enabled: Boolean,
+    onSelect: () -> Unit,
+    modifier: Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier =
+            modifier
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (selected) colors.onSurface else Color.Transparent)
+                .selectable(selected = selected, enabled = enabled, role = Role.Tab, onClick = onSelect)
+                .alpha(if (enabled) 1f else DISABLED_ALPHA)
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+    ) {
+        Text(
+            text = option,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = if (selected) colors.surface else colors.onSurfaceVariant,
+        )
     }
 }
 
