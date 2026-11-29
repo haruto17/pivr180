@@ -350,7 +350,7 @@ class AoaSession:
                 "could not send the shutdown ok to %s; shutting down", self._name
             )
         # Not powering off here: main does it once the capture under way has
-        # ended and the cameras and the button are released.
+        # ended and the cameras are released.
         self._services.request_shutdown()
 
     def _send_settings(self, request: Request) -> None:

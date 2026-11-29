@@ -15,7 +15,7 @@ ExecStart=@DEVICE_DIR@/.venv/bin/pivr180-capture
 StateDirectory=pivr180
 Restart=on-failure
 RestartSec=5
-# Not SIGTERM: only KeyboardInterrupt stops the preview and releases the cameras and serial before exiting.
+# Not SIGTERM: only KeyboardInterrupt stops the preview and releases the cameras before exiting.
 KillSignal=SIGINT
 SuccessExitStatus=130
 
