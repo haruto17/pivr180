@@ -54,7 +54,7 @@
       }
     },
     "shutter": {
-      "description": "Trigger a capture, like the AtomS3 Lite button.",
+      "description": "Trigger a capture.",
       "type": "object",
       "additionalProperties": false,
       "required": ["type", "id"],
