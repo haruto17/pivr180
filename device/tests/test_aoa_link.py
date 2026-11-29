@@ -7,7 +7,6 @@ from collections.abc import Callable
 import pytest
 
 from pivr180_device.aoa.accessory import (
-    ESPRESSIF_VENDOR_ID,
     GET_PROTOCOL,
     START,
 )
@@ -132,18 +131,15 @@ def test_sends_frames_from_another_thread_while_reading():
         assert port.written == [encode_frame(SHUTTER)]
 
 
-def test_leaves_the_atoms3_lite_hubs_and_other_devices_alone():
-    atoms3 = FakeUsbDevice(
-        (1, 2), vendor_id=ESPRESSIF_VENDOR_ID, interface_classes=(0x02, 0x0A, 0xFF)
-    )
+def test_leaves_hubs_and_other_devices_alone():
     hub = FakeUsbDevice((1, 1), device_class=0x09, interface_classes=(0x09,))
     keyboard = FakeUsbDevice((1, 4), interface_classes=(0x03,))
-    bus = FakeUsbBus([atoms3, hub, keyboard])
+    bus = FakeUsbBus([hub, keyboard])
 
     with make_link(bus, SessionRecorder()):
         assert wait_for(lambda: bus.finished)
 
-    for device in (atoms3, hub, keyboard):
+    for device in (hub, keyboard):
         assert device.controls == []
         assert device.reset_count == 0
         assert device.opened == 0

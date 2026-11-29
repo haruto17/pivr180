@@ -1,7 +1,7 @@
 import argparse
 import logging
 import sys
-import time
+import threading
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import AbstractContextManager, ExitStack
 from functools import partial
@@ -12,9 +12,6 @@ from pivr180_device.aoa.base import UsbBus
 from pivr180_device.aoa.link import AoaLink
 from pivr180_device.aoa.pyusb import PyUsbBus
 from pivr180_device.aoa.session import AoaServices, AoaSession
-from pivr180_device.atoms3.base import SerialLink
-from pivr180_device.atoms3.pyserial import DEFAULT_PORT, open_serial_link
-from pivr180_device.button import ButtonShutter, Status
 from pivr180_device.camera.base import CameraPair
 from pivr180_device.camera.picamera2 import open_camera_pair
 from pivr180_device.camera_settings import (
@@ -27,7 +24,7 @@ from pivr180_device.power import power_off
 from pivr180_device.preview import PreviewFrames
 from pivr180_device.shutdown import ShutdownRequest
 from pivr180_device.slot import CameraSlot, LiveCameras
-from pivr180_device.status import StatusBoard
+from pivr180_device.status import Status, StatusBoard
 from pivr180_device.storage import DEFAULT_CAPTURE_ROOT, CaptureStorage
 from pivr180_device.sync import SyncedPair, capture_synced_pair
 
@@ -37,17 +34,18 @@ QUIT_COMMANDS = frozenset({"q", "quit"})
 EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_INTERRUPTED = 130
-SHUTTER_BUTTON = "button"
+SHUTTER_APP = "app"
 SHUTTER_STDIN = "stdin"
 APP_SHUTTER = "app"
 
 OpenPair = Callable[[int, int], AbstractContextManager[CameraPair]]
-OpenLink = Callable[[str], SerialLink]
-ShowStatus = Callable[[Status], None]
 
 
-def _ignore_status(status: Status) -> None:
-    pass
+def app_triggers() -> Iterator[None]:
+    # Not ending: the end of the triggers stops the program, and only the app's
+    # shutdown request may do that.
+    threading.Event().wait()
+    yield
 
 
 def stdin_triggers(stream: TextIO) -> Iterator[None]:
@@ -71,7 +69,6 @@ def run(
     pair: CameraPair,
     storage: CaptureStorage,
     triggers: Iterable[object],
-    show: ShowStatus = _ignore_status,
     slot: CameraSlot | None = None,
     board: StatusBoard | None = None,
     settings: CameraSettingsControl | None = None,
@@ -80,7 +77,6 @@ def run(
         slot = CameraSlot()
 
     def report(status: Status, error_message: str | None = None) -> None:
-        show(status)
         if board is not None:
             board.show(status, error_message)
 
@@ -153,8 +149,8 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         prog="pivr180-capture",
         description=(
             "Preview with left exposure/WB copied to the right camera, and shoot "
-            "a left/right pair on each shutter press. Holding the AtomS3 Lite "
-            "button for 3 s powers off."
+            "a left/right pair on each shutter press from the Android app over "
+            "AOA. A shutdown request from the app powers off."
         ),
     )
     parser.add_argument("--left", type=int, default=0, help="left camera index")
@@ -176,17 +172,12 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--shutter",
-        choices=(SHUTTER_BUTTON, SHUTTER_STDIN),
-        default=SHUTTER_BUTTON,
+        choices=(SHUTTER_APP, SHUTTER_STDIN),
+        default=SHUTTER_APP,
         help=(
-            "button: the AtomS3 Lite button; stdin: Enter to shoot, "
-            "q + Enter to quit (default: button)"
+            "app: the Android app's shutter only; stdin: Enter to shoot, "
+            "q + Enter to quit, besides the app's shutter (default: app)"
         ),
-    )
-    parser.add_argument(
-        "--button-port",
-        default=DEFAULT_PORT,
-        help=f"AtomS3 Lite serial device path or glob (default: {DEFAULT_PORT})",
     )
     return parser.parse_args(argv)
 
@@ -196,10 +187,7 @@ def main(
     *,
     open_pair: OpenPair = open_camera_pair,
     stdin: TextIO | None = None,
-    open_link: OpenLink = open_serial_link,
     shutdown: Callable[[], None] = power_off,
-    clock: Callable[[], float] = time.monotonic,
-    sleep: Callable[[float], None] = time.sleep,
     open_usb_bus: Callable[[], UsbBus] = PyUsbBus,
 ) -> int:
     args = _parse_args(argv)
@@ -209,7 +197,6 @@ def main(
     storage = CaptureStorage(args.captures_dir)
     slot = CameraSlot()
     camera_settings = CameraSettingsControl(slot, SettingsFile(args.settings_file))
-    shutter: ButtonShutter | None = None
     shutdown_request = ShutdownRequest()
     board = StatusBoard(storage)
     aoa_services = AoaServices(
@@ -228,43 +215,28 @@ def main(
                 AoaLink(open_usb_bus(), partial(AoaSession, services=aoa_services))
             )
             triggers: Iterable[object]
-            show: ShowStatus = _ignore_status
-            if args.shutter == SHUTTER_BUTTON:
-                shutter = stack.enter_context(
-                    ButtonShutter(
-                        lambda: open_link(args.button_port), clock=clock, sleep=sleep
-                    )
-                )
-                triggers = shutter
-                show = shutter.show
+            if args.shutter == SHUTTER_APP:
+                triggers = app_triggers()
             else:
                 triggers = stdin_triggers(sys.stdin if stdin is None else stdin)
-            try:
-                with open_pair(args.left, args.right) as pair:
-                    run(
-                        pair,
-                        storage,
-                        shutdown_request.until_requested(triggers),
-                        show,
-                        slot,
-                        board,
-                        camera_settings,
-                    )
-            except Exception:
-                show(Status.ERROR)
-                raise
+            with open_pair(args.left, args.right) as pair:
+                run(
+                    pair,
+                    storage,
+                    shutdown_request.until_requested(triggers),
+                    slot,
+                    board,
+                    camera_settings,
+                )
     except KeyboardInterrupt:
         logger.info("interrupted; cameras released")
         return EXIT_INTERRUPTED
     except Exception:
         logger.exception("capture stopped on error; cameras released")
         code = EXIT_ERROR
-    # Not skipped after an error: the hold or the phone was the user's request, and
-    # by now the capture under way has ended and the cameras and the button are
-    # released.
-    if shutdown_request.requested or (
-        shutter is not None and shutter.shutdown_requested
-    ):
+    # Not skipped after an error: the phone's request was the user's, and by now
+    # the capture under way has ended and the cameras are released.
+    if shutdown_request.requested:
         logger.info("powering off")
         try:
             shutdown()

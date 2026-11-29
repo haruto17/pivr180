@@ -7,7 +7,6 @@ import pytest
 from pivr180_device.aoa.accessory import (
     ACCESSORY_PRODUCT_IDS,
     ANDROID_INTERFACE_CLASSES,
-    ESPRESSIF_VENDOR_ID,
     GOOGLE_VENDOR_ID,
     HUB_CLASS,
 )
@@ -72,7 +71,6 @@ def test_grants_access_to_phones_the_link_tries_to_switch(cls: int):
 @pytest.mark.parametrize(
     "device",
     [
-        usb_device(ESPRESSIF_VENDOR_ID, 0x1001, "020200", "0a0000", "ffff01"),
         usb_device(0x2109, 0x3431, f"{HUB_CLASS:02x}0000"),
         usb_device(0x046D, 0xC31C, "030101"),
         usb_device(0x0781, 0x5581, "080650"),

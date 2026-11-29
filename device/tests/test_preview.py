@@ -2,7 +2,6 @@ import io
 
 from PIL import Image
 
-from pivr180_device.atoms3.fake import FakeClock
 from pivr180_device.camera import CameraPair
 from pivr180_device.camera.fake import FakeCamera
 from pivr180_device.exposure import ExposureSync
@@ -12,6 +11,17 @@ from pivr180_device.slot import CameraSlot, LiveCameras
 LEFT_COLOR = (220, 30, 30)
 RIGHT_COLOR = (30, 30, 220)
 EYE_SIZE = (64, 48)
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
 
 
 def live_cameras() -> LiveCameras:

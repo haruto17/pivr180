@@ -2,7 +2,6 @@ import pytest
 
 from pivr180_device.aoa.accessory import (
     ACCESSORY_PRODUCT_IDS,
-    ESPRESSIF_VENDOR_ID,
     GET_PROTOCOL,
     GOOGLE_VENDOR_ID,
     HUB_CLASS,
@@ -58,18 +57,6 @@ def test_phones_with_mtp_ptp_or_vendor_specific_interfaces_look_like_android(
     device = FakeUsbDevice(1, vendor_id=0x04E8, interface_classes=interface_classes)
 
     assert looks_like_android(device)
-
-
-def test_the_atoms3_lite_does_not_look_like_android():
-    atoms3 = FakeUsbDevice(
-        1,
-        vendor_id=ESPRESSIF_VENDOR_ID,
-        product_id=0x1001,
-        device_class=0xEF,
-        interface_classes=(CDC_COMM_CLASS, CDC_DATA_CLASS, 0xFF),
-    )
-
-    assert not looks_like_android(atoms3)
 
 
 def test_hubs_do_not_look_like_android():

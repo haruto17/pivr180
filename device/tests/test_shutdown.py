@@ -96,13 +96,13 @@ def test_triggers_from_elsewhere_after_a_request_are_dropped(
 def test_errors_from_the_triggers_are_raised_to_the_consumer():
     def failing() -> Iterator[object]:
         yield "first"
-        raise OSError("button link lost")
+        raise OSError("stdin closed")
 
     request = ShutdownRequest()
     triggers = request.until_requested(failing())
 
     assert next(triggers) == "first"
-    with pytest.raises(OSError, match="button link lost"):
+    with pytest.raises(OSError, match="stdin closed"):
         next(triggers)
 
 
