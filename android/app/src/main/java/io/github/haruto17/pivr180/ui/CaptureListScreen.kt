@@ -1,5 +1,6 @@
 package io.github.haruto17.pivr180.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -75,6 +76,7 @@ fun CaptureListScreen(
     onDelete: (String) -> Unit,
     onDismissNotice: () -> Unit,
     landscape: Boolean = false,
+    onBack: () -> Unit = {},
 ) {
     var selecting by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf(emptySet<String>()) }
@@ -99,9 +101,12 @@ fun CaptureListScreen(
         selected = emptySet()
     }
 
+    BackHandler(enabled = landscape && !selecting, onBack = onBack)
+
     Column(modifier = Modifier.fillMaxSize()) {
         GalleryHeader(
             state = state,
+            onBack = onBack.takeIf { landscape },
             selecting = selecting,
             selectedCount = selectedIds.size,
             onRefresh = onRefresh,
@@ -185,6 +190,7 @@ fun CaptureListScreen(
 @Composable
 private fun GalleryHeader(
     state: CaptureListState<ImageBitmap>,
+    onBack: (() -> Unit)?,
     selecting: Boolean,
     selectedCount: Int,
     onRefresh: () -> Unit,
@@ -197,7 +203,7 @@ private fun GalleryHeader(
         modifier =
             Modifier
                 .fillMaxWidth()
-                .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+                .padding(start = if (onBack == null || selecting) 20.dp else 4.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
     ) {
         if (selecting) {
             Text(
@@ -213,6 +219,11 @@ private fun GalleryHeader(
                 Text(stringResource(R.string.cancel), fontWeight = FontWeight.Bold)
             }
         } else {
+            if (onBack != null) {
+                IconButton(onClick = onBack) {
+                    Icon(painterResource(R.drawable.ic_arrow_back), contentDescription = stringResource(R.string.gallery_back))
+                }
+            }
             Text(
                 text = stringResource(R.string.destination_gallery),
                 style = MaterialTheme.typography.titleLarge,

@@ -81,6 +81,7 @@ class MainActivity : ComponentActivity() {
                                         onDelete = viewModel::deleteCapture,
                                         onDismissNotice = viewModel::dismissCaptureListNotice,
                                         landscape = landscape,
+                                        onBack = { navigate(Destination.CAMERA) },
                                     )
                                 }
                             }
