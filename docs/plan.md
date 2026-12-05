@@ -215,7 +215,7 @@ git は空のディレクトリを記録しないため、各ディレクトリ�
 
 ここに挙げるのは候補であり、マイルストーンは [milestone.md](./milestone.md) で定義する。
 
-- 動画: 2028×1520 の 2×2 ビニングで撮影する。Pi 5 には H.264 のハードウェアエンコーダーがないため、CPU で H.264 にエンコードするか非圧縮の YUV で記録するかを、ベンチマークで決める。[milestone.md の M10](./milestone.md#m10-device-動画) で扱い、論点と選択肢は [0012](./adr/0012-video-capture-method.md) にまとめている。
+- 動画: 2028×1520 の 2×2 ビニング、30fps で、左右を CPU の MJPEG で記録する（[0012](./adr/0012-video-capture-method.md)）。撮影は [milestone.md の M10](./milestone.md#m10-device-動画)、editor での書き出しは [M11](./milestone.md#m11-editor-動画の書き出し) で扱う。
 - 音声
 - チェッカーボードを使ったレンズキャリブレーションと、左右カメラの向きのずれの補正
 - 左右の色合わせの強化
@@ -235,5 +235,5 @@ git は空のディレクトリを記録しないため、各ディレクトリ�
 - [0009. スマホ Web UI は撮影ソフトと同じプロセスで 80 番ポートから配信し、画面のビルド成果物をコミットする](./adr/0009-web-ui-in-capture-process-on-port-80.md)
 - [0010. 撮影結果は SPI ディスプレイ Adafruit 4313 で本体に表示して確認する](./adr/0010-spi-display-for-last-capture-and-status.md)
 - [0011. AOA でつないだ Android アプリからカメラを操作する](./adr/0011-control-camera-from-android-app-over-aoa.md)
-- [0012. 動画撮影の方式](./adr/0012-video-capture-method.md)
+- [0012. 動画は左右を MJPEG で全フレーム記録し、左右の組み合わせは Mac で行う](./adr/0012-video-capture-method.md)
 - [0013. AtomS3 Lite を廃止し、撮影の操作と状態の確認をアプリだけで行う](./adr/0013-retire-atoms3-lite-and-use-app-only.md)
