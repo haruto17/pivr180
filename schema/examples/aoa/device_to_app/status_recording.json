@@ -1,0 +1,11 @@
+{
+  "type": "status",
+  "state": "recording",
+  "elapsed_s": 42,
+  "capture_count": 3,
+  "free_bytes": 52613349376,
+  "last_capture": {
+    "id": "20261126-031522-000",
+    "sync_warning": false
+  }
+}

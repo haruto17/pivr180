@@ -72,7 +72,9 @@ def example(name: str) -> dict[str, Any]:
 REQUEST_EXAMPLES = [
     pytest.param(path.stem, id=path.stem)
     for path in sorted(REQUEST_EXAMPLES_DIR.glob("*.json"))
-    if path.stem != "hello"
+    # Not answered like the others: set_mode_video is refused until the cameras
+    # can switch to video.
+    if path.stem not in {"hello", "set_mode_video"}
 ]
 
 
@@ -426,6 +428,22 @@ def test_mode_is_photo(rig: Rig):
         assert json.loads(frame.payload)["mode"] == "photo"
 
 
+def test_video_mode_is_refused_and_mode_stays_photo(
+    rig: Rig, device_message: Draft202012Validator
+):
+    session = rig.open()
+    rig.handshake(session)
+
+    session.on_frame(json_frame(example("set_mode_video")))
+    error = json.loads(rig.wait_for_answer("error", 6).payload)
+    session.on_frame(json_frame(example("get_mode")))
+    mode = json.loads(rig.wait_for_answer("mode", 5).payload)
+
+    assert error["code"] == "invalid_message"
+    device_message.validate(error)
+    assert mode["mode"] == "photo"
+
+
 def test_lists_captures_newest_first(rig: Rig):
     session = rig.open()
     rig.handshake(session)
@@ -434,8 +452,13 @@ def test_lists_captures_newest_first(rig: Rig):
     frame = rig.wait_for_answer("captures", 7)
 
     assert json.loads(frame.payload)["captures"] == [
-        {"id": SHOWN_CAPTURE, "complete": True, "sync_warning": False},
-        {"id": DELETED_CAPTURE, "complete": True, "sync_warning": True},
+        {"id": SHOWN_CAPTURE, "kind": "photo", "complete": True, "sync_warning": False},
+        {
+            "id": DELETED_CAPTURE,
+            "kind": "photo",
+            "complete": True,
+            "sync_warning": True,
+        },
     ]
 
 
@@ -862,11 +885,11 @@ def test_invalid_requests_are_answered_with_their_id(
     session = rig.open()
     rig.handshake(session)
 
-    session.on_frame(json_frame({"type": "set_mode", "id": 6, "mode": "video"}))
+    session.on_frame(json_frame({"type": "set_mode", "id": 6, "mode": "panorama"}))
     error = json.loads(rig.wait_for_answer("error", 6).payload)
 
     assert error["code"] == "invalid_message"
-    assert error["message"].startswith("set_mode.mode must be 'photo'")
+    assert error["message"].startswith("set_mode.mode must be 'photo' or 'video'")
     device_message.validate(error)
 
 

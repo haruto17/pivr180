@@ -4,7 +4,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
-const val PROTOCOL_VERSION = 3
+const val PROTOCOL_VERSION = 4
 
 val protocolJson = Json
 
@@ -138,6 +138,7 @@ data class Status(
     @SerialName("capture_count") val captureCount: Int,
     @SerialName("free_bytes") val freeBytes: Long,
     @SerialName("last_capture") val lastCapture: LastCapture?,
+    @SerialName("elapsed_s") val elapsedS: Int? = null,
 ) : DeviceMessage
 
 @Serializable
@@ -161,8 +162,10 @@ data class CameraSettings(
 @Serializable
 data class CaptureSummary(
     val id: String,
+    val kind: CaptureKind,
     val complete: Boolean,
     @SerialName("sync_warning") val syncWarning: Boolean?,
+    @SerialName("duration_s") val durationS: Double? = null,
 )
 
 @Serializable
@@ -175,6 +178,18 @@ data class LastCapture(
 enum class CaptureMode {
     @SerialName("photo")
     PHOTO,
+
+    @SerialName("video")
+    VIDEO,
+}
+
+@Serializable
+enum class CaptureKind {
+    @SerialName("photo")
+    PHOTO,
+
+    @SerialName("video")
+    VIDEO,
 }
 
 @Serializable
@@ -227,6 +242,9 @@ enum class DeviceState {
     @SerialName("capturing")
     CAPTURING,
 
+    @SerialName("recording")
+    RECORDING,
+
     @SerialName("error")
     ERROR,
 }
@@ -247,6 +265,9 @@ enum class ErrorCode {
 
     @SerialName("capture_not_found")
     CAPTURE_NOT_FOUND,
+
+    @SerialName("recording_in_progress")
+    RECORDING_IN_PROGRESS,
 
     @SerialName("internal_error")
     INTERNAL_ERROR,

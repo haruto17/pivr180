@@ -1342,7 +1342,7 @@ def aoa_link_threads() -> list[threading.Thread]:
     ]
 
 
-HELLO = {"type": "hello", "id": 1, "protocol_version": 3, "app_version": "0.1.0"}
+HELLO = {"type": "hello", "id": 1, "protocol_version": 4, "app_version": "0.1.0"}
 
 
 def aoa_answers(written: list[bytes]) -> list[tuple[str, Any]]:

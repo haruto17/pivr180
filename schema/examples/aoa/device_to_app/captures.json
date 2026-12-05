@@ -3,17 +3,33 @@
   "id": 7,
   "captures": [
     {
+      "id": "20261126-041000-000",
+      "kind": "video",
+      "complete": false,
+      "sync_warning": null
+    },
+    {
+      "id": "20261126-033000-000",
+      "kind": "video",
+      "complete": true,
+      "sync_warning": false,
+      "duration_s": 312.4
+    },
+    {
       "id": "20261126-031522-000",
+      "kind": "photo",
       "complete": true,
       "sync_warning": false
     },
     {
       "id": "20261125-224001-001",
+      "kind": "photo",
       "complete": true,
       "sync_warning": true
     },
     {
       "id": "20261125-224001-000",
+      "kind": "photo",
       "complete": false,
       "sync_warning": null
     }

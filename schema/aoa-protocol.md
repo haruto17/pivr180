@@ -2,7 +2,7 @@
 
 Pi（device）と Android アプリが AOA でやり取りするメッセージの形。方針は [ADR 0011](../docs/adr/0011-control-camera-from-android-app-over-aoa.md)。
 
-プロトコルのバージョンは **3**。
+プロトコルのバージョンは **4**。
 
 ## 接続
 
@@ -13,7 +13,7 @@ Pi は USB のホストとして、AOA の制御要求 52 で次の識別文字�
 | 0 | 製造元（manufacturer） | `pivr180` |
 | 1 | モデル（model） | `pivr180` |
 | 2 | 説明（description） | `pivr180 stereo camera` |
-| 3 | バージョン（version） | プロトコルのバージョン（`3`） |
+| 3 | バージョン（version） | プロトコルのバージョン（`4`） |
 | 4 | URI | `https://github.com/haruto17/pivr180` |
 | 5 | シリアル番号（serial） | 空 |
 
@@ -91,7 +91,7 @@ Pi と Android アプリのフレームの組み立てと分解のテストは�
 | 要求 | 成功したときの応答 |
 |---|---|
 | `hello` | `welcome` |
-| `shutter` | `ok`（撮影の結果は `status` で届く） |
+| `shutter` | `ok`（撮影・録画の結果は `status` で届く） |
 | `get_settings`、`set_settings` | `settings` |
 | `get_mode`、`set_mode` | `mode` |
 | `list_captures` | `captures` |
@@ -119,7 +119,22 @@ Pi と Android アプリのフレームの組み立てと分解のテストは�
 
 ### 状態
 
-Pi は `status` を要求なしで送る。ハンドシェイクの直後と、どれかの項目が変わったときに送る。`error_message` は `state` が `error` のときだけ持つ。
+Pi は `status` を要求なしで送る。ハンドシェイクの直後と、どれかの項目が変わったときに送る。`error_message` は `state` が `error` のときだけ持つ。`elapsed_s`（録画を始めてからの秒数、整数）は `state` が `recording` のときだけ持ち、1 秒ごとに増えるので、録画中は `status` が 1 秒ごとに届く。
+
+### 動画
+
+撮影モードは `photo`（写真）と `video`（動画）の 2 つ。方針は [ADR 0012](../docs/adr/0012-video-capture-method.md)。
+
+- Pi は起動したとき写真モードで始まる。モードは Pi が持ち、つなぎ直しても変わらない。アプリは接続したら `get_mode` で今のモードを読む。
+- `set_mode` でモードを切り替える。応答の `mode` は切り替えた後のモード。
+- 動画モードでは、`shutter` で録画を始め、録画中にもう一度 `shutter` を送ると止める。どちらも `ok` で応え、録画の開始と停止は `status` の `state`（`recording` になり、`idle` に戻る）で届く。
+- Pi は次のときに録画を自動で止め、ファイルを閉じる。
+  - 空き容量が 5 GB を下回ったとき
+  - AOA が切断されたとき
+  - エンコードや書き込みでエラーが起きたとき
+- 空き容量が足りないときとエラーのときは、止めた後の `state` を `error` にし、`error_message` で理由を伝える。
+- 録画中は、`set_mode`・`delete_capture`・`set_settings` に `recording_in_progress` の `error` で応え、何も変えない。
+- `list_captures` の各項目は、写真か動画かを `kind` で示す。動画は長さの秒数を `duration_s` で持つ。長さを読めない動画（`complete` が `false` のものなど）は `duration_s` を持たない。
 
 ### バージョンを上げるとき
 
@@ -128,5 +143,6 @@ Pi は `status` を要求なしで送る。ハンドシェイクの直後と、�
 | 1 | 最初のバージョン |
 | 2 | `stop_preview` と `start_preview` を足した |
 | 3 | 撮影設定に、手動露出の `exposure_mode`、`exposure_time_us`、`analogue_gain` を足した |
+| 4 | 撮影モードに `video` を、`status` に `recording` の状態と `elapsed_s` を、`captures` の各項目に `kind` と `duration_s` を、エラーコードに `recording_in_progress` を足した |
 
 メッセージや項目を足す・変えるときは、`aoa.schema.json` と例を直し、プロトコルのバージョンを上げる。どのメッセージも知らない項目を受け付けないので、古いアプリと新しい Pi が混ざると、ハンドシェイクで分かる。

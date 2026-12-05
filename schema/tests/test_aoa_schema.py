@@ -120,7 +120,7 @@ VALID_VARIANTS = [
     pytest.param(APP, "shutter", _set(0, "id"), id="zero_id"),
     pytest.param(APP, "shutter", _set(2_147_483_647, "id"), id="max_id"),
     pytest.param(
-        APP, "hello", _set(3, "protocol_version"), id="hello_newer_protocol_version"
+        APP, "hello", _set(5, "protocol_version"), id="hello_newer_protocol_version"
     ),
     pytest.param(
         APP, "set_settings", _set(-2, "settings", "exposure_value"), id="min_ev"
@@ -165,6 +165,30 @@ VALID_VARIANTS = [
         id="fractional_gain",
     ),
     pytest.param(APP, "get_thumbnail", _set("right", "side"), id="thumbnail_right"),
+    pytest.param(
+        DEVICE, "status_recording", _set(0, "elapsed_s"), id="recording_just_started"
+    ),
+    pytest.param(
+        DEVICE, "status_recording", _set(None, "last_capture"), id="first_recording"
+    ),
+    pytest.param(
+        DEVICE,
+        "captures",
+        _set(0, "captures", 1, "duration_s"),
+        id="video_of_zero_seconds",
+    ),
+    pytest.param(
+        DEVICE,
+        "captures",
+        _delete("captures", 1, "duration_s"),
+        id="video_without_duration",
+    ),
+    pytest.param(
+        DEVICE,
+        "captures",
+        _set(True, "captures", 1, "sync_warning"),
+        id="video_sync_warning",
+    ),
     pytest.param(DEVICE, "status_idle", _set(0, "free_bytes"), id="no_free_space"),
     pytest.param(
         DEVICE,
@@ -308,7 +332,7 @@ INVALID_CASES = [
         _set(100, "settings", "iso"),
         id="extra_settings_property",
     ),
-    pytest.param(APP, "set_mode", _set("video", "mode"), id="video_mode"),
+    pytest.param(APP, "set_mode", _set("panorama", "mode"), id="unknown_mode"),
     pytest.param(APP, "set_mode", _delete("mode"), id="set_mode_missing_mode"),
     pytest.param(
         APP, "get_thumbnail", _delete("capture_id"), id="thumbnail_missing_capture_id"
@@ -350,7 +374,7 @@ INVALID_CASES = [
     pytest.param(
         DEVICE, "settings", _set(3, "settings", "exposure_value"), id="settings_ev_3"
     ),
-    pytest.param(DEVICE, "mode", _set("video", "mode"), id="mode_video"),
+    pytest.param(DEVICE, "mode", _set("panorama", "mode"), id="mode_unknown"),
     pytest.param(DEVICE, "captures", _delete("captures"), id="missing_captures"),
     pytest.param(
         DEVICE, "captures", _delete("captures", 0, "id"), id="capture_missing_id"
@@ -374,6 +398,39 @@ INVALID_CASES = [
         id="capture_invalid_id",
     ),
     pytest.param(
+        DEVICE, "captures", _delete("captures", 2, "kind"), id="capture_missing_kind"
+    ),
+    pytest.param(
+        DEVICE,
+        "captures",
+        _set("panorama", "captures", 2, "kind"),
+        id="capture_unknown_kind",
+    ),
+    pytest.param(
+        DEVICE,
+        "captures",
+        _set(1.5, "captures", 2, "duration_s"),
+        id="photo_with_duration",
+    ),
+    pytest.param(
+        DEVICE,
+        "captures",
+        _set(-0.1, "captures", 1, "duration_s"),
+        id="negative_duration",
+    ),
+    pytest.param(
+        DEVICE,
+        "captures",
+        _set("312.4", "captures", 1, "duration_s"),
+        id="string_duration",
+    ),
+    pytest.param(
+        DEVICE,
+        "captures",
+        _set(None, "captures", 1, "duration_s"),
+        id="null_duration",
+    ),
+    pytest.param(
         DEVICE,
         "captures",
         _set(1, "captures", 0, "size_bytes"),
@@ -393,6 +450,28 @@ INVALID_CASES = [
         "status_capturing",
         _set("disk full", "error_message"),
         id="error_message_while_capturing",
+    ),
+    pytest.param(
+        DEVICE,
+        "status_recording",
+        _set("disk full", "error_message"),
+        id="error_message_while_recording",
+    ),
+    pytest.param(
+        DEVICE, "status_recording", _delete("elapsed_s"), id="recording_without_elapsed"
+    ),
+    pytest.param(
+        DEVICE, "status_recording", _set(-1, "elapsed_s"), id="negative_elapsed"
+    ),
+    pytest.param(
+        DEVICE, "status_recording", _set(1.5, "elapsed_s"), id="fractional_elapsed"
+    ),
+    pytest.param(DEVICE, "status_idle", _set(3, "elapsed_s"), id="elapsed_while_idle"),
+    pytest.param(
+        DEVICE, "status_capturing", _set(3, "elapsed_s"), id="elapsed_while_capturing"
+    ),
+    pytest.param(
+        DEVICE, "status_error", _set(3, "elapsed_s"), id="elapsed_while_error"
     ),
     pytest.param(
         DEVICE, "status_error", _delete("error_message"), id="error_without_message"

@@ -1,0 +1,6 @@
+{
+  "type": "error",
+  "id": 12,
+  "code": "recording_in_progress",
+  "message": "cannot delete_capture while recording"
+}

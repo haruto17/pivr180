@@ -54,7 +54,7 @@
       }
     },
     "shutter": {
-      "description": "Trigger a capture.",
+      "description": "Take a photo in photo mode; in video mode, start a recording, or stop the one under way.",
       "type": "object",
       "additionalProperties": false,
       "required": ["type", "id"],
@@ -224,34 +224,51 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["id", "complete", "sync_warning"],
+            "required": ["id", "kind", "complete", "sync_warning"],
             "properties": {
               "id": { "$ref": "#/$defs/capture_id" },
+              "kind": { "enum": ["photo", "video"] },
               "complete": {
-                "description": "True when meta.json, left.jpg and right.jpg are all present.",
+                "description": "True when meta.json and the files of its kind are all present: left.jpg and right.jpg for a photo; left.mjpeg, right.mjpeg and timestamps.csv for a video.",
                 "type": "boolean"
               },
               "sync_warning": {
                 "description": "sync.warning from meta.json, or null when it cannot be read.",
                 "type": ["boolean", "null"]
+              },
+              "duration_s": {
+                "description": "Length of a video in seconds; absent for a photo, and for a video whose length cannot be read.",
+                "type": "number",
+                "minimum": 0
               }
+            },
+            "if": {
+              "properties": { "kind": { "const": "photo" } }
+            },
+            "then": {
+              "not": { "required": ["duration_s"] }
             }
           }
         }
       }
     },
     "status": {
-      "description": "Sent by device without a request, after welcome and whenever any field changes.",
+      "description": "Sent by device without a request, after welcome and whenever any field changes, so every second while recording.",
       "type": "object",
       "additionalProperties": false,
       "required": ["type", "state", "capture_count", "free_bytes", "last_capture"],
       "properties": {
         "type": { "const": "status" },
-        "state": { "enum": ["idle", "capturing", "error"] },
+        "state": { "enum": ["idle", "capturing", "recording", "error"] },
         "error_message": {
           "description": "What went wrong, shown to the user while state is error.",
           "type": "string",
           "minLength": 1
+        },
+        "elapsed_s": {
+          "description": "Whole seconds since the recording started, present only while state is recording.",
+          "type": "integer",
+          "minimum": 0
         },
         "capture_count": {
           "description": "Number of captures saved on device.",
@@ -282,15 +299,30 @@
           ]
         }
       },
-      "if": {
-        "properties": { "state": { "const": "error" } }
-      },
-      "then": {
-        "required": ["error_message"]
-      },
-      "else": {
-        "not": { "required": ["error_message"] }
-      }
+      "allOf": [
+        {
+          "if": {
+            "properties": { "state": { "const": "error" } }
+          },
+          "then": {
+            "required": ["error_message"]
+          },
+          "else": {
+            "not": { "required": ["error_message"] }
+          }
+        },
+        {
+          "if": {
+            "properties": { "state": { "const": "recording" } }
+          },
+          "then": {
+            "required": ["elapsed_s"]
+          },
+          "else": {
+            "not": { "required": ["elapsed_s"] }
+          }
+        }
+      ]
     },
     "error": {
       "description": "Answer to a request that failed, or a report of a frame device could not read as a request.",
@@ -310,6 +342,7 @@
             "invalid_message",
             "cameras_not_ready",
             "capture_not_found",
+            "recording_in_progress",
             "internal_error"
           ]
         },
@@ -337,8 +370,8 @@
       "pattern": "^[0-9]{8}-[0-9]{6}-[0-9]{3}$"
     },
     "capture_mode": {
-      "description": "Only photo until video is added in M10.",
-      "enum": ["photo"]
+      "description": "device starts in photo mode. In video mode, shutter starts a recording and the next shutter stops it.",
+      "enum": ["photo", "video"]
     },
     "camera_settings": {
       "description": "Applied identically to both cameras.",

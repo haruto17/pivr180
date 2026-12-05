@@ -32,6 +32,7 @@ def _summarize(directory: Path) -> dict[str, Any]:
     has_images = all((directory / name).is_file() for name in IMAGE_FILENAMES.values())
     return {
         "id": directory.name,
+        "kind": "photo",
         "complete": meta is not None and has_images,
         "sync_warning": _sync_warning(meta),
     }

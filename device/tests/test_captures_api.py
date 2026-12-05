@@ -53,8 +53,18 @@ def test_lists_captures_newest_first_with_their_sync_warning(
     add_capture(root, "20261108-090000-000", meta_with_warning(True))
 
     assert summarize_captures(storage) == [
-        {"id": "20261108-090000-000", "complete": True, "sync_warning": True},
-        {"id": "20261107-123456-000", "complete": True, "sync_warning": False},
+        {
+            "id": "20261108-090000-000",
+            "kind": "photo",
+            "complete": True,
+            "sync_warning": True,
+        },
+        {
+            "id": "20261107-123456-000",
+            "kind": "photo",
+            "complete": True,
+            "sync_warning": False,
+        },
     ]
 
 
