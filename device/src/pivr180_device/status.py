@@ -17,6 +17,7 @@ UNKNOWN_ERROR = "an error occurred; see the Pi log"
 class Status(StrEnum):
     IDLE = "idle"
     CAPTURING = "capturing"
+    SWITCHING = "switching"
     ERROR = "error"
 
 
@@ -52,6 +53,7 @@ class StatusBoard:
         self._listeners: list[StatusListener] = []
         self._state = Status.IDLE
         self._error_message: str | None = None
+        self._switching = False
         self._last_capture: LastCapture | None = None
         self._capture_count = 0
         self._free_bytes = 0
@@ -63,6 +65,14 @@ class StatusBoard:
             self._error_message = (
                 (error_message or UNKNOWN_ERROR) if status == Status.ERROR else None
             )
+            self._publish()
+
+    def switching(self, active: bool) -> None:
+        # Not show(Status.SWITCHING): the switch is requested from the app while
+        # the capture loop may still be shooting, and the loop's capturing and
+        # idle must not hide that a switch is pending.
+        with self._lock:
+            self._switching = active
             self._publish()
 
     def saved(self, capture_id: str, sync_warning: bool) -> None:
@@ -118,9 +128,12 @@ class StatusBoard:
             )
 
     def _message(self) -> StatusMessage:
-        message: StatusMessage = {"type": "status", "state": str(self._state)}
-        if self._error_message is not None:
-            message["error_message"] = self._error_message
+        if self._switching:
+            message: StatusMessage = {"type": "status", "state": str(Status.SWITCHING)}
+        else:
+            message = {"type": "status", "state": str(self._state)}
+            if self._error_message is not None:
+                message["error_message"] = self._error_message
         message["capture_count"] = self._capture_count
         message["free_bytes"] = self._free_bytes
         message["last_capture"] = (
