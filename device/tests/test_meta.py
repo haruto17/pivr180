@@ -62,8 +62,14 @@ def test_meta_conforms_to_schema(meta_validator, pair):
 def test_meta_records_versions():
     meta = build_meta(make_cameras(), synced_pair())
 
-    assert meta["schema_version"] == 1
+    assert meta["schema_version"] == 2
     assert meta["software_version"] == __version__
+
+
+def test_meta_records_photo_kind():
+    meta = build_meta(make_cameras(), synced_pair())
+
+    assert meta["kind"] == "photo"
 
 
 def test_meta_records_each_camera_and_its_saved_frame_timestamp():

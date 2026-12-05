@@ -1,0 +1,40 @@
+{
+  "schema_version": 2,
+  "kind": "video",
+  "software_version": "0.1.0",
+  "video": {
+    "width": 2028,
+    "height": 1520,
+    "fps": 30,
+    "jpeg_quality": 100
+  },
+  "recording": {
+    "started_at": "2026-12-06T01:15:30Z",
+    "duration_ns": 61500000000,
+    "stop_reason": "low_space"
+  },
+  "cameras": {
+    "left": {
+      "camera_id": "/base/axi/pcie@1000120000/rp1/i2c@88000/imx477@1a",
+      "model": "imx477",
+      "frame_count": 1842,
+      "dropped_frames": 3
+    },
+    "right": {
+      "camera_id": "/base/axi/pcie@1000120000/rp1/i2c@80000/imx477@1a",
+      "model": "imx477",
+      "frame_count": 1844,
+      "dropped_frames": 1
+    }
+  },
+  "sync": {
+    "max_diff_ns": 16900000,
+    "mean_diff_ns": 412000.25,
+    "frames_over_1ms": 4
+  },
+  "exposure": {
+    "exposure_time_us": 33000,
+    "analogue_gain": 4.0,
+    "colour_gains": [1.9, 2.2]
+  }
+}
