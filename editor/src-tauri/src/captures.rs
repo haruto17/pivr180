@@ -52,6 +52,13 @@ pub(crate) fn validate_id(id: &str) -> io::Result<()> {
     }
 }
 
+pub fn is_video_capture(dir: &Path) -> bool {
+    fs::read(dir.join("meta.json"))
+        .ok()
+        .and_then(|meta| serde_json::from_slice::<serde_json::Value>(&meta).ok())
+        .is_some_and(|meta| meta["kind"] == "video")
+}
+
 pub fn list_captures(captures_dir: &Path) -> io::Result<Vec<String>> {
     let entries = match fs::read_dir(captures_dir) {
         Ok(entries) => entries,
@@ -70,6 +77,7 @@ pub fn list_captures(captures_dir: &Path) -> io::Result<Vec<String>> {
             && [Side::Left, Side::Right]
                 .iter()
                 .all(|side| dir.join(side.image_file()).is_file())
+            && !is_video_capture(&dir)
         {
             ids.push(id);
         }
@@ -279,6 +287,55 @@ mod tests {
         assert_eq!(
             list_captures(&captures).unwrap(),
             vec!["20260101-090000-000"]
+        );
+    }
+
+    #[test]
+    fn only_meta_of_kind_video_marks_a_video_capture() {
+        let dir = tempdir().unwrap();
+        for (name, meta, video) in [
+            ("video", r#"{"schema_version": 2, "kind": "video"}"#, true),
+            ("photo", r#"{"schema_version": 2, "kind": "photo"}"#, false),
+            ("v1", r#"{"schema_version": 1}"#, false),
+            ("partial", r#"{"schema_version": 2, "ki"#, false),
+        ] {
+            fs::create_dir_all(dir.path().join(name)).unwrap();
+            fs::write(dir.path().join(name).join("meta.json"), meta).unwrap();
+            assert_eq!(is_video_capture(&dir.path().join(name)), video, "{name}");
+        }
+        assert!(!is_video_capture(&dir.path().join("missing")));
+    }
+
+    #[test]
+    fn listing_skips_video_captures_and_keeps_v1_and_v2_photos() {
+        let dir = tempdir().unwrap();
+        let captures = dir.path().join("captures");
+        let video = captures.join("20260103-090000-000");
+        fs::create_dir_all(&video).unwrap();
+        for file in ["left.mjpeg", "right.mjpeg", "timestamps.csv"] {
+            fs::write(video.join(file), "").unwrap();
+        }
+        fs::write(
+            video.join("meta.json"),
+            r#"{"schema_version": 2, "kind": "video"}"#,
+        )
+        .unwrap();
+        add_capture(&captures, "20260102-090000-000");
+        fs::write(
+            captures.join("20260102-090000-000").join("meta.json"),
+            r#"{"schema_version": 2, "kind": "photo"}"#,
+        )
+        .unwrap();
+        add_capture(&captures, "20260101-090000-000");
+        fs::write(
+            captures.join("20260101-090000-000").join("meta.json"),
+            r#"{"schema_version": 1}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            list_captures(&captures).unwrap(),
+            vec!["20260102-090000-000", "20260101-090000-000"]
         );
     }
 
