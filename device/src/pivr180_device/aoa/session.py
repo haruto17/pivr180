@@ -18,6 +18,7 @@ from pivr180_device.aoa.frame import (
 from pivr180_device.aoa.link import Connection
 from pivr180_device.aoa.messages import (
     PHOTO_MODE,
+    VIDEO_MODE,
     ErrorCode,
     InvalidRequestError,
     Request,
@@ -302,8 +303,10 @@ class AoaSession:
                 self._shutter(request)
             case "get_settings":
                 self._send_settings(request)
-            case "get_mode" | "set_mode":
+            case "get_mode":
                 self._send({"type": "mode", "id": request.id, "mode": PHOTO_MODE})
+            case "set_mode":
+                self._set_mode(request)
             case "shutdown":
                 self._shutdown(request)
             case "stop_preview":
@@ -333,6 +336,16 @@ class AoaSession:
             return
         self._services.shutter()
         self._ok(request)
+
+    def _set_mode(self, request: Request) -> None:
+        # Not answered with mode video yet: the cameras cannot be set up for
+        # recording, and answering photo would hide the refusal.
+        if request.fields["mode"] == VIDEO_MODE:
+            self._error(
+                request, ErrorCode.INVALID_MESSAGE, "video mode is not available yet"
+            )
+            return
+        self._send({"type": "mode", "id": request.id, "mode": PHOTO_MODE})
 
     def _shutdown(self, request: Request) -> None:
         logger.info("%s asked to shut down", self._name)
