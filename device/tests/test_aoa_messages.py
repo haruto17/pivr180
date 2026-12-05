@@ -53,6 +53,13 @@ def test_parses_settings_into_camera_settings():
     )
 
 
+@pytest.mark.parametrize("mode", ["photo", "video"])
+def test_accepts_both_capture_modes(mode: str):
+    request = parse_request(encode({"type": "set_mode", "id": 4, "mode": mode}))
+
+    assert request.fields == {"mode": mode}
+
+
 @pytest.mark.parametrize(
     ("exposure_time_us", "analogue_gain"), [(100, 1), (66_667, 16), (4_000, 1.25)]
 )
@@ -233,9 +240,14 @@ SETTINGS = {
             id="extra_setting",
         ),
         pytest.param(
-            {"type": "set_mode", "id": 4, "mode": "video"},
+            {"type": "set_mode", "id": 4, "mode": "panorama"},
+            "set_mode.mode must be 'photo' or 'video'",
+            id="unknown_mode",
+        ),
+        pytest.param(
+            {"type": "set_mode", "id": 4, "mode": ["video"]},
             "set_mode.mode",
-            id="video_mode",
+            id="mode_as_list",
         ),
         pytest.param(
             {

@@ -12,6 +12,8 @@ from pivr180_device.storage import CAPTURE_ID_PATTERN
 
 MAX_REQUEST_ID = 2**31 - 1
 PHOTO_MODE = "photo"
+VIDEO_MODE = "video"
+CAPTURE_MODES = frozenset({PHOTO_MODE, VIDEO_MODE})
 SIDES = frozenset({"left", "right"})
 
 
@@ -21,6 +23,7 @@ class ErrorCode(StrEnum):
     INVALID_MESSAGE = "invalid_message"
     CAMERAS_NOT_READY = "cameras_not_ready"
     CAPTURE_NOT_FOUND = "capture_not_found"
+    RECORDING_IN_PROGRESS = "recording_in_progress"
     INTERNAL_ERROR = "internal_error"
 
 
@@ -68,8 +71,8 @@ def _describe(problem: ErrorDetails) -> str:
 
 
 def _capture_mode(value: Any) -> str:
-    if value != PHOTO_MODE:
-        raise ValueError(f"must be {PHOTO_MODE!r}; video comes in M10")
+    if not isinstance(value, str) or value not in CAPTURE_MODES:
+        raise ValueError(f"must be {PHOTO_MODE!r} or {VIDEO_MODE!r}")
     return value
 
 
