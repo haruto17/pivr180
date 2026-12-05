@@ -259,7 +259,10 @@
       "required": ["type", "state", "capture_count", "free_bytes", "last_capture"],
       "properties": {
         "type": { "const": "status" },
-        "state": { "enum": ["idle", "capturing", "recording", "error"] },
+        "state": {
+          "description": "switching while the cameras restart in the other capture mode; shutter is refused until it ends.",
+          "enum": ["idle", "capturing", "recording", "switching", "error"]
+        },
         "error_message": {
           "description": "What went wrong, shown to the user while state is error.",
           "type": "string",

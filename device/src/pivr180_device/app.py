@@ -12,7 +12,7 @@ from pivr180_device.aoa.base import UsbBus
 from pivr180_device.aoa.link import AoaLink
 from pivr180_device.aoa.pyusb import PyUsbBus
 from pivr180_device.aoa.session import AoaServices, AoaSession
-from pivr180_device.camera.base import CameraPair
+from pivr180_device.camera.base import CameraPair, CaptureMode
 from pivr180_device.camera.picamera2 import open_camera_pair
 from pivr180_device.camera_settings import (
     DEFAULT_SETTINGS_FILE,
@@ -20,6 +20,7 @@ from pivr180_device.camera_settings import (
     SettingsFile,
 )
 from pivr180_device.exposure import ExposurePreview, ExposureSettings, ExposureSync
+from pivr180_device.mode import MODE_SWITCH, ModeControl, ModeSwitch
 from pivr180_device.power import power_off
 from pivr180_device.preview import PreviewFrames
 from pivr180_device.shutdown import ShutdownRequest
@@ -72,70 +73,93 @@ def run(
     slot: CameraSlot | None = None,
     board: StatusBoard | None = None,
     settings: CameraSettingsControl | None = None,
+    modes: ModeControl | None = None,
 ) -> None:
     if slot is None:
         slot = CameraSlot()
+    if modes is None:
+        modes = ModeControl(lambda: None)
+    pending = iter(triggers)
 
     def report(status: Status, error_message: str | None = None) -> None:
         if board is not None:
             board.show(status, error_message)
 
-    def preview_failed() -> None:
-        report(Status.ERROR, f"camera preview stopped: {_describe(preview.error)}")
+    def run_in(mode: CaptureMode) -> CaptureMode | None:
+        def preview_failed() -> None:
+            report(Status.ERROR, f"camera preview stopped: {_describe(preview.error)}")
 
-    pair.start()
-    try:
-        # Not left to the first preview frame or shot: waiting for SyncReady on
-        # both cameras here makes a sync timeout fail at startup, and "ready" is
-        # logged only once a shot no longer has to wait for it.
-        pair.left.capture_metadata()
-        pair.right.capture_metadata()
-        exposure = ExposureSync(pair)
-        preview = ExposurePreview(exposure, on_error=preview_failed)
-        with preview, slot.attach(LiveCameras(pair=pair, exposure=exposure)):
-            if settings is not None:
-                settings.restore()
-            logger.info("ready to shoot")
-            report(Status.IDLE)
-            # Not trusting idle alone: the preview may have died before it was
-            # shown, and its error is recorded before on_error shows it.
-            if preview.error is not None:
-                preview_failed()
-            for _ in triggers:
-                # Not shooting on: the preview thread dies only on a camera error,
-                # and leaving the block makes stop() raise it instead of hiding it.
-                if not preview.running:
-                    break
-                report(Status.CAPTURING)
-                try:
-                    directory, synced = shoot(pair, exposure, storage)
-                except Exception as error:
-                    # Not continuing while still locked: a failed resume leaves
-                    # sync_once a no-op, so left AE/AWB and the copy would not run.
-                    if exposure.locked_settings is not None:
-                        raise
-                    logger.exception("capture failed; back to preview")
-                    report(Status.ERROR, f"capture failed: {_describe(error)}")
-                    continue
-                if board is not None:
-                    board.saved(directory.name, synced.warning)
+        pair.start(mode)
+        try:
+            # Not left to the first preview frame or shot: waiting for SyncReady
+            # on both cameras here makes a sync timeout fail at startup, and
+            # "ready" is logged only once a shot no longer has to wait for it.
+            pair.left.capture_metadata()
+            pair.right.capture_metadata()
+            exposure = ExposureSync(pair)
+            preview = ExposurePreview(exposure, on_error=preview_failed)
+            with preview, slot.attach(LiveCameras(pair=pair, exposure=exposure)):
+                if settings is not None:
+                    settings.restore()
+                logger.info("ready to shoot")
                 report(Status.IDLE)
-                # Not trusting idle alone: the preview may have died during the
-                # shot, and its error is recorded before on_error shows it.
+                modes.switched(mode)
+                # Not trusting idle alone: the preview may have died before it
+                # was shown, and its error is recorded before on_error shows it.
                 if preview.error is not None:
                     preview_failed()
-                if synced.warning:
-                    logger.warning(
-                        "saved %s with sync warning: timestamp diff %d ns "
-                        "after %d attempts",
-                        directory,
-                        synced.timestamp_diff_ns,
-                        synced.attempts,
-                    )
-                else:
-                    logger.info("saved %s", directory)
-    finally:
-        pair.stop()
+                for trigger in pending:
+                    if isinstance(trigger, ModeSwitch):
+                        requested = modes.mode
+                        if requested != mode:
+                            logger.info("switching to %s mode", requested)
+                            return requested
+                        modes.switched(mode)
+                        continue
+                    # Not shooting on: the preview thread dies only on a camera
+                    # error, and leaving the block makes stop() raise it instead
+                    # of hiding it.
+                    if not preview.running:
+                        break
+                    if mode != CaptureMode.PHOTO:
+                        logger.warning("not shooting a photo in %s mode", mode)
+                        continue
+                    report(Status.CAPTURING)
+                    try:
+                        directory, synced = shoot(pair, exposure, storage)
+                    except Exception as error:
+                        # Not continuing while still locked: a failed resume
+                        # leaves sync_once a no-op, so left AE/AWB and the copy
+                        # would not run.
+                        if exposure.locked_settings is not None:
+                            raise
+                        logger.exception("capture failed; back to preview")
+                        report(Status.ERROR, f"capture failed: {_describe(error)}")
+                        continue
+                    if board is not None:
+                        board.saved(directory.name, synced.warning)
+                    report(Status.IDLE)
+                    # Not trusting idle alone: the preview may have died during
+                    # the shot, and its error is recorded before on_error shows it.
+                    if preview.error is not None:
+                        preview_failed()
+                    if synced.warning:
+                        logger.warning(
+                            "saved %s with sync warning: timestamp diff %d ns "
+                            "after %d attempts",
+                            directory,
+                            synced.timestamp_diff_ns,
+                            synced.attempts,
+                        )
+                    else:
+                        logger.info("saved %s", directory)
+        finally:
+            pair.stop()
+        return None
+
+    next_mode: CaptureMode | None = modes.mode
+    while next_mode is not None:
+        next_mode = run_in(next_mode)
 
 
 def _describe(error: BaseException | None) -> str:
@@ -199,6 +223,7 @@ def main(
     camera_settings = CameraSettingsControl(slot, SettingsFile(args.settings_file))
     shutdown_request = ShutdownRequest()
     board = StatusBoard(storage)
+    modes = ModeControl(lambda: shutdown_request.trigger(MODE_SWITCH), board)
     aoa_services = AoaServices(
         slot=slot,
         storage=storage,
@@ -207,6 +232,7 @@ def main(
         preview=PreviewFrames(slot).latest,
         shutter=lambda: shutdown_request.trigger(APP_SHUTTER),
         request_shutdown=shutdown_request.request,
+        modes=modes,
     )
     code = EXIT_OK
     try:
@@ -227,6 +253,7 @@ def main(
                     slot,
                     board,
                     camera_settings,
+                    modes,
                 )
     except KeyboardInterrupt:
         logger.info("interrupted; cameras released")
