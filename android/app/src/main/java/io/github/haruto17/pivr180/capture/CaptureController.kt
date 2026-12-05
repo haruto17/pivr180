@@ -266,6 +266,7 @@ class CaptureController<I>(
     }
 
     private fun applyStatus(status: Status) {
+        val wasRecording = state.recording
         if (state.recording && status.state == DeviceState.ERROR) {
             state = state.copy(notice = Notice(NoticeKind.RECORDING_STOPPED, status.errorMessage.orEmpty()))
         }
@@ -276,6 +277,7 @@ class CaptureController<I>(
                 last.id == state.lastCapture?.captureId -> state.copy(status = status)
                 else -> state.copy(status = status, lastCapture = LastCaptureThumbnails(last.id)).also { requestThumbnails(last.id) }
             }
+        if (state.recording && !wasRecording) reconcileSettings()
     }
 
     private fun requestThumbnails(captureId: String) {
@@ -419,8 +421,14 @@ class CaptureController<I>(
 
     private fun reconcileSettings() {
         val loaded = state.settings as? SettingsState.Loaded ?: return
-        val wanted = wantedSettings
         val device = deviceSettings
+        // Not kept to send after the recording: the panel would show settings the video is not being recorded with.
+        if (state.recording && !settingsRequestPending && device != null) {
+            wantedSettings = device
+            state = state.copy(settings = loaded.copy(settings = device, saving = false))
+            return
+        }
+        val wanted = wantedSettings
         if (settingsRequestPending || wanted == null || device == null || wanted == device) {
             state = state.copy(settings = loaded.copy(saving = settingsRequestPending))
             return

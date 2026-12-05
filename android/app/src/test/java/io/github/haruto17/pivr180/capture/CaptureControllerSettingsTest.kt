@@ -128,6 +128,23 @@ class CaptureControllerSettingsTest {
     }
 
     @Test
+    fun `drops a change queued behind another when recording starts and shows the device's settings`() {
+        val controller = loaded()
+        controller.changeSettings(BRIGHTER)
+        val first = sentOnly<SetSettings>()
+        controller.changeSettings(BRIGHTEST)
+        controller.receive(Status(DeviceState.RECORDING, captureCount = 1, freeBytes = 1_000, lastCapture = null, elapsedS = 0))
+        sent.clear()
+
+        controller.receive(Settings(first.id, BRIGHTER))
+        assertTrue(sent.isEmpty())
+        assertEquals(SettingsState.Loaded(BRIGHTER, result = SaveResult.Saved), settings)
+
+        controller.receive(Status(DeviceState.IDLE, captureCount = 2, freeBytes = 1_000, lastCapture = null))
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
     fun `sends changed settings and shows them as saved once the device answers`() {
         val controller = loaded()
 
