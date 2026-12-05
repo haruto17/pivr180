@@ -3,6 +3,7 @@ package io.github.haruto17.pivr180.capture
 import io.github.haruto17.pivr180.protocol.AppMessage
 import io.github.haruto17.pivr180.protocol.CameraSettings
 import io.github.haruto17.pivr180.protocol.CaptureMode
+import io.github.haruto17.pivr180.protocol.DeviceState
 import io.github.haruto17.pivr180.protocol.ErrorCode
 import io.github.haruto17.pivr180.protocol.ErrorMessage
 import io.github.haruto17.pivr180.protocol.ExposureMode
@@ -11,6 +12,7 @@ import io.github.haruto17.pivr180.protocol.Mode
 import io.github.haruto17.pivr180.protocol.Ok
 import io.github.haruto17.pivr180.protocol.SetSettings
 import io.github.haruto17.pivr180.protocol.Settings
+import io.github.haruto17.pivr180.protocol.Status
 import io.github.haruto17.pivr180.protocol.WhiteBalance
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -112,6 +114,17 @@ class CaptureControllerSettingsTest {
 
         assertTrue(sent.isEmpty())
         assertEquals(SettingsState.NotLoaded, settings)
+    }
+
+    @Test
+    fun `does not send settings while recording`() {
+        val controller = loaded()
+        controller.receive(Status(DeviceState.RECORDING, captureCount = 1, freeBytes = 1_000, lastCapture = null, elapsedS = 3))
+
+        controller.changeSettings(BRIGHTER)
+
+        assertTrue(sent.isEmpty())
+        assertEquals(SettingsState.Loaded(DEFAULTS), settings)
     }
 
     @Test

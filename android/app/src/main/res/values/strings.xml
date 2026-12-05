@@ -12,6 +12,8 @@
     <string name="status_ready">Connected · Ready</string>
     <string name="status_capturing">Connected · Capturing</string>
     <string name="status_error">Connected · Error</string>
+    <string name="status_switching">Connected · Switching to %1$s…</string>
+    <string name="status_recording">Recording · %1$s</string>
     <string name="device_error">Camera error: %1$s</string>
     <plurals name="shots_free">
         <item quantity="one">%1$d shot · %2$s free</item>
@@ -20,9 +22,12 @@
     <string name="preview_waiting">Waiting for preview…</string>
     <string name="preview_description">Left and right camera preview</string>
     <string name="live">LIVE</string>
+    <string name="rec">REC %1$s</string>
     <string name="side_left">L</string>
     <string name="side_right">R</string>
     <string name="shutter">Shutter</string>
+    <string name="start_recording">Start recording</string>
+    <string name="stop_recording">Stop recording</string>
     <string name="open_gallery">Open gallery</string>
     <string name="mode_photo">Photo</string>
     <string name="mode_video">Video</string>
@@ -32,6 +37,10 @@
     <string name="notice_shutter_failed">Shutter was not accepted: %1$s</string>
     <string name="notice_shutdown_failed">Couldn\'t shut down: %1$s</string>
     <string name="notice_mode_failed">Couldn\'t check the capture mode: %1$s</string>
+    <string name="notice_mode_switch_failed">Couldn\'t switch the capture mode: %1$s</string>
+    <string name="notice_recording_start_failed">Couldn\'t start recording: %1$s</string>
+    <string name="notice_recording_stop_failed">Couldn\'t stop recording: %1$s</string>
+    <string name="notice_recording_stopped">Recording stopped: %1$s. What was recorded until then is saved.</string>
     <string name="notice_preview_failed">Couldn\'t switch the preview: %1$s</string>
     <string name="notice_message_rejected">The Pi couldn\'t read a message from the app: %1$s</string>
     <string name="dismiss">Dismiss</string>

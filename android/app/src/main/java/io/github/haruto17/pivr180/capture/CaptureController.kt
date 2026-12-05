@@ -3,10 +3,12 @@ package io.github.haruto17.pivr180.capture
 import io.github.haruto17.pivr180.connection.DeadlineScheduler
 import io.github.haruto17.pivr180.protocol.AppMessage
 import io.github.haruto17.pivr180.protocol.CameraSettings
+import io.github.haruto17.pivr180.protocol.CaptureMode
 import io.github.haruto17.pivr180.protocol.CaptureSummary
 import io.github.haruto17.pivr180.protocol.Captures
 import io.github.haruto17.pivr180.protocol.DeleteCapture
 import io.github.haruto17.pivr180.protocol.DeviceMessage
+import io.github.haruto17.pivr180.protocol.DeviceState
 import io.github.haruto17.pivr180.protocol.ErrorCode
 import io.github.haruto17.pivr180.protocol.ErrorMessage
 import io.github.haruto17.pivr180.protocol.GetMode
@@ -15,6 +17,7 @@ import io.github.haruto17.pivr180.protocol.GetThumbnail
 import io.github.haruto17.pivr180.protocol.ListCaptures
 import io.github.haruto17.pivr180.protocol.Mode
 import io.github.haruto17.pivr180.protocol.Ok
+import io.github.haruto17.pivr180.protocol.SetMode
 import io.github.haruto17.pivr180.protocol.SetSettings
 import io.github.haruto17.pivr180.protocol.Settings
 import io.github.haruto17.pivr180.protocol.Shutdown
@@ -33,9 +36,16 @@ const val MAX_LIST_THUMBNAILS_IN_FLIGHT = 4
 const val MAX_CACHED_LIST_THUMBNAILS = 40
 
 private sealed interface Request {
-    data object Shutter : Request
+    data class Shutter(
+        val failure: NoticeKind,
+    ) : Request
 
     data object GetMode : Request
+
+    data class SetMode(
+        val mode: CaptureMode,
+        val previous: ModeState,
+    ) : Request
 
     data class Thumbnail(
         val captureId: String,
@@ -81,15 +91,18 @@ class CaptureController<I>(
     private val maxCachedListThumbnails: Int = MAX_CACHED_LIST_THUMBNAILS,
     private val onState: (CaptureState<I>) -> Unit,
 ) {
-    private val requests =
+    private val requests: RequestTracker<Request> =
         RequestTracker<Request>(deadlines, requestTimeout) {
             // Not left as it was: the device may have switched and its late ok is dropped.
             if (it is Request.Preview) deviceSendsPreview = null
-            // Not reverted to the last known settings: the device may have applied the new ones and its late answer is dropped.
-            if (it is Request.SetSettings) {
-                settingsUnconfirmed("no answer within $requestTimeout")
-            } else {
-                fail(it, "no answer within $requestTimeout")
+            when (it) {
+                // Not reverted to the last known settings: the device may have applied the new ones and its late answer is dropped.
+                is Request.SetSettings -> settingsUnconfirmed("no answer within $requestTimeout")
+
+                // Not reverted to the previous mode: the device may still be switching, so ask it which mode it ended up in.
+                is Request.SetMode -> send(GetMode(requests.issue(Request.GetMode)))
+
+                else -> fail(it, "no answer within $requestTimeout")
             }
             publish()
         }
@@ -159,8 +172,22 @@ class CaptureController<I>(
 
     fun shutter() {
         if (!started || ended || !state.canShutter) return
-        send(Shutter(requests.issue(Request.Shutter)))
+        val failure =
+            when {
+                state.recording -> NoticeKind.RECORDING_STOP_FAILED
+                state.mode == ModeState.Known(CaptureMode.VIDEO) -> NoticeKind.RECORDING_START_FAILED
+                else -> NoticeKind.SHUTTER_FAILED
+            }
+        send(Shutter(requests.issue(Request.Shutter(failure))))
         state = state.copy(shutterPending = true)
+        publish()
+    }
+
+    fun setMode(mode: CaptureMode) {
+        if (!started || ended || !state.canChangeMode || state.mode == ModeState.Known(mode)) return
+        val previous = state.mode
+        send(SetMode(requests.issue(Request.SetMode(mode, previous)), mode))
+        state = state.copy(mode = ModeState.Switching(mode, previous))
         publish()
     }
 
@@ -192,7 +219,7 @@ class CaptureController<I>(
     }
 
     fun deleteCapture(captureId: String) {
-        if (!started || ended || captureId in deleting || listedCaptures?.any { it.id == captureId } != true) return
+        if (!started || ended || !state.canDelete || captureId in deleting || listedCaptures?.any { it.id == captureId } != true) return
         send(DeleteCapture(requests.issue(Request.Delete(captureId)), captureId))
         deleting += captureId
         publishList()
@@ -213,7 +240,7 @@ class CaptureController<I>(
     }
 
     fun changeSettings(settings: CameraSettings) {
-        if (!started || ended) return
+        if (!started || ended || !state.canChangeSettings) return
         val loaded = state.settings as? SettingsState.Loaded ?: return
         wantedSettings = settings
         state = state.copy(settings = loaded.copy(settings = settings, result = null))
@@ -239,6 +266,9 @@ class CaptureController<I>(
     }
 
     private fun applyStatus(status: Status) {
+        if (state.recording && status.state == DeviceState.ERROR) {
+            state = state.copy(notice = Notice(NoticeKind.RECORDING_STOPPED, status.errorMessage.orEmpty()))
+        }
         val last = status.lastCapture
         state =
             when {
@@ -347,7 +377,7 @@ class CaptureController<I>(
     private fun receiveMode(message: Mode) {
         when (val request = requests.complete(message.id)) {
             null -> Unit
-            Request.GetMode -> state = state.copy(mode = ModeState.Known(message.mode))
+            Request.GetMode, is Request.SetMode -> state = state.copy(mode = ModeState.Known(message.mode))
             else -> fail(request, "unexpected mode")
         }
     }
@@ -441,7 +471,7 @@ class CaptureController<I>(
 
     private fun succeed(request: Request) {
         when (request) {
-            Request.Shutter -> {
+            is Request.Shutter -> {
                 state = state.copy(shutterPending = false)
             }
 
@@ -459,7 +489,7 @@ class CaptureController<I>(
                 removeFromList(request.captureId)
             }
 
-            Request.GetMode, is Request.Thumbnail, Request.ListCaptures, is Request.ListThumbnail -> {
+            Request.GetMode, is Request.SetMode, is Request.Thumbnail, Request.ListCaptures, is Request.ListThumbnail -> {
                 fail(request, "unexpected ok")
             }
 
@@ -475,8 +505,8 @@ class CaptureController<I>(
     ) {
         state =
             when (request) {
-                Request.Shutter -> {
-                    state.copy(shutterPending = false, notice = Notice(NoticeKind.SHUTTER_FAILED, detail))
+                is Request.Shutter -> {
+                    state.copy(shutterPending = false, notice = Notice(request.failure, detail))
                 }
 
                 Request.Shutdown -> {
@@ -485,6 +515,10 @@ class CaptureController<I>(
 
                 Request.GetMode -> {
                     state.copy(mode = ModeState.Unknown, notice = Notice(NoticeKind.MODE_FAILED, detail))
+                }
+
+                is Request.SetMode -> {
+                    state.copy(mode = request.previous, notice = Notice(NoticeKind.MODE_SWITCH_FAILED, detail))
                 }
 
                 is Request.Preview -> {
