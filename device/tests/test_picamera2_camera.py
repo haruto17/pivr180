@@ -7,7 +7,13 @@ from typing import Any
 
 import pytest
 
-from pivr180_device.camera import Camera, CameraPair, Frame, FrameMetadata
+from pivr180_device.camera import (
+    Camera,
+    CameraPair,
+    CaptureMode,
+    Frame,
+    FrameMetadata,
+)
 from pivr180_device.camera.picamera2 import (
     Picamera2Camera,
     Picamera2Frame,
@@ -73,6 +79,9 @@ class StubPicamera2:
 
     def create_still_configuration(self, **kwargs: Any) -> dict[str, Any]:
         return {"still": kwargs}
+
+    def create_video_configuration(self, **kwargs: Any) -> dict[str, Any]:
+        return {"video": kwargs}
 
     def configure(self, config: dict[str, Any]) -> None:
         self.calls.append(("configure", config))
@@ -172,6 +181,42 @@ def test_start_configures_full_resolution_with_sync_server_controls():
     assert picam2.started
 
 
+def test_start_in_video_mode_configures_binned_full_sensor_at_30_fps():
+    picam2 = StubPicamera2()
+    camera = make_camera(picam2, is_sync_server=True)
+
+    camera.start(CaptureMode.VIDEO)
+
+    assert picam2.calls == [
+        (
+            "configure",
+            {
+                "video": {
+                    "main": {"size": (2028, 1520)},
+                    "lores": {"size": (640, 480), "format": "RGB888"},
+                    "sensor": {"output_size": (2028, 1520), "bit_depth": 12},
+                    "controls": {
+                        "FrameRate": 30.0,
+                        "SyncMode": SERVER,
+                        "SyncFrames": 70,
+                    },
+                }
+            },
+        ),
+        ("start", None),
+    ]
+
+
+def test_start_in_video_mode_as_sync_client_does_not_set_sync_frames():
+    picam2 = StubPicamera2()
+    camera = make_camera(picam2, is_sync_server=False)
+
+    camera.start(CaptureMode.VIDEO)
+
+    config = picam2.calls[0][1]
+    assert config["video"]["controls"] == {"FrameRate": 30.0, "SyncMode": CLIENT}
+
+
 def test_sync_ready_frame_comes_well_after_a_libcamera_sync_packet():
     libcamera_sync_period_frames = 30
     frames_for_correction_to_reach_sensor = 5
@@ -227,6 +272,31 @@ def test_restart_waits_for_sync_again():
     camera.capture_metadata()
 
     assert [name for name, _ in capture_calls(picam2)] == [
+        "capture_sync_request",
+        "capture_sync_request",
+    ]
+
+
+def test_restart_in_the_other_mode_reconfigures_and_waits_for_sync_again():
+    camera, picam2 = started_camera(
+        StubRequest(make_raw_metadata()),
+        StubRequest(make_raw_metadata()),
+        StubRequest(make_raw_metadata()),
+    )
+    camera.capture_metadata()
+
+    camera.stop()
+    camera.start(CaptureMode.VIDEO)
+    camera.capture_metadata()
+    camera.stop()
+    camera.start(CaptureMode.PHOTO)
+    camera.capture_metadata()
+
+    assert [
+        next(iter(config)) for name, config in picam2.calls if name == "configure"
+    ] == ["still", "video", "still"]
+    assert [name for name, _ in capture_calls(picam2)] == [
+        "capture_sync_request",
         "capture_sync_request",
         "capture_sync_request",
     ]

@@ -7,12 +7,15 @@ from typing import Any, Protocol
 
 from PIL.Image import Image
 
-from pivr180_device.camera.base import CameraPair, Controls, FrameMetadata
+from pivr180_device.camera.base import CameraPair, CaptureMode, Controls, FrameMetadata
 from pivr180_device.storage import STILL_SIZE
 
 logger = logging.getLogger(__name__)
 
 FRAME_RATE = 10.0
+VIDEO_SIZE = (2028, 1520)
+VIDEO_FRAME_RATE = 30.0
+VIDEO_SENSOR_BIT_DEPTH = 12
 PREVIEW_SIZE = (640, 480)
 PREVIEW_STREAM = "lores"
 # Not YUV420 (the lores default): it would need converting to RGB in Python
@@ -98,19 +101,32 @@ class Picamera2Camera:
     def model(self) -> str:
         return str(self._picam2.camera_properties["Model"])
 
-    def start(self) -> None:
-        controls: dict[str, Any] = {
-            "FrameRate": self._frame_rate,
-            "SyncMode": self._sync_mode,
-        }
+    def start(self, mode: CaptureMode = CaptureMode.PHOTO) -> None:
+        controls: dict[str, Any] = {"SyncMode": self._sync_mode}
         if self._is_sync_server:
             controls["SyncFrames"] = self._sync_frames
-        config = self._picam2.create_still_configuration(
-            main={"size": self._size},
-            lores={"size": self._preview_size, "format": PREVIEW_FORMAT},
-            buffer_count=BUFFER_COUNT,
-            controls=controls,
-        )
+        lores = {"size": self._preview_size, "format": PREVIEW_FORMAT}
+        if mode == CaptureMode.VIDEO:
+            # Not left to libcamera's choice of sensor mode: a cropped mode would
+            # cut off the top and bottom of the lens's image circle.
+            # Not BUFFER_COUNT: the encoder holds frames while recording, and two
+            # buffers would drop frames at 30 fps.
+            config = self._picam2.create_video_configuration(
+                main={"size": VIDEO_SIZE},
+                lores=lores,
+                sensor={
+                    "output_size": VIDEO_SIZE,
+                    "bit_depth": VIDEO_SENSOR_BIT_DEPTH,
+                },
+                controls={"FrameRate": VIDEO_FRAME_RATE, **controls},
+            )
+        else:
+            config = self._picam2.create_still_configuration(
+                main={"size": self._size},
+                lores=lores,
+                buffer_count=BUFFER_COUNT,
+                controls={"FrameRate": self._frame_rate, **controls},
+            )
         self._picam2.configure(config)
         # Not capture_request for the preview: it would take frames from the
         # exposure copy and the shot running on other threads.
