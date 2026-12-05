@@ -59,6 +59,7 @@ import io.github.haruto17.pivr180.capture.CaptureListNotice
 import io.github.haruto17.pivr180.capture.CaptureListNoticeKind
 import io.github.haruto17.pivr180.capture.CaptureListState
 import io.github.haruto17.pivr180.capture.Thumbnail
+import io.github.haruto17.pivr180.protocol.CaptureKind
 import io.github.haruto17.pivr180.protocol.CaptureSummary
 import io.github.haruto17.pivr180.ui.theme.Pivr180Theme
 import io.github.haruto17.pivr180.ui.theme.WarningAmber
@@ -423,13 +424,17 @@ private fun CaptureListScreenPreview() {
                         CaptureListState(
                             items =
                                 listOf(
-                                    CaptureListItem(CaptureSummary("20261128-155947-000", complete = true, syncWarning = true)),
                                     CaptureListItem(
-                                        CaptureSummary("20261128-154506-000", complete = false, syncWarning = null),
+                                        CaptureSummary("20261128-155947-000", CaptureKind.PHOTO, complete = true, syncWarning = true),
+                                    ),
+                                    CaptureListItem(
+                                        CaptureSummary("20261128-154506-000", CaptureKind.PHOTO, complete = false, syncWarning = null),
                                         right = Thumbnail.Unavailable("capture_not_found: no right image"),
                                         deleting = true,
                                     ),
-                                    CaptureListItem(CaptureSummary("20261127-102228-000", complete = true, syncWarning = false)),
+                                    CaptureListItem(
+                                        CaptureSummary("20261127-102228-000", CaptureKind.PHOTO, complete = true, syncWarning = false),
+                                    ),
                                 ),
                             notice = CaptureListNotice(CaptureListNoticeKind.DELETE_FAILED, "20261128-154506-000", "internal_error: busy"),
                         ),

@@ -1,6 +1,7 @@
 package io.github.haruto17.pivr180.capture
 
 import io.github.haruto17.pivr180.protocol.AppMessage
+import io.github.haruto17.pivr180.protocol.CaptureKind
 import io.github.haruto17.pivr180.protocol.CaptureMode
 import io.github.haruto17.pivr180.protocol.CaptureSummary
 import io.github.haruto17.pivr180.protocol.Captures
@@ -20,7 +21,7 @@ import org.junit.Test
 
 private fun captureId(n: Int) = "20261128-0102%02d-%03d".format(n % 60, n)
 
-private fun summary(n: Int) = CaptureSummary(captureId(n), complete = true, syncWarning = false)
+private fun summary(n: Int) = CaptureSummary(captureId(n), CaptureKind.PHOTO, complete = true, syncWarning = false)
 
 class CaptureListTest {
     private val deadlines = ManualDeadlineScheduler()
