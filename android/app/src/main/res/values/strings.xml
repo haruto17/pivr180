@@ -90,7 +90,10 @@
     <string name="captures_not_loaded">Captures are not loaded</string>
     <string name="captures_none">No captures yet</string>
     <string name="capture_badge">Photo · L/R</string>
+    <string name="capture_badge_video">Video · L/R</string>
+    <string name="capture_badge_video_duration">Video · %1$s</string>
     <string name="capture_incomplete">Left or right image missing</string>
+    <string name="capture_incomplete_video">Left or right video missing</string>
     <string name="capture_sync_warning">Cameras out of sync</string>
     <string name="delete">Delete</string>
     <string name="deleting">Deleting…</string>

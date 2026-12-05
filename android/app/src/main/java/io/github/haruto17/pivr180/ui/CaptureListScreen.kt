@@ -78,6 +78,7 @@ fun CaptureListScreen(
     onDismissNotice: () -> Unit,
     landscape: Boolean = false,
     onBack: () -> Unit = {},
+    canDelete: Boolean = true,
 ) {
     var selecting by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf(emptySet<String>()) }
@@ -117,6 +118,7 @@ fun CaptureListScreen(
             onBack = onBack.takeIf { landscape },
             selecting = selecting,
             selectedCount = selectedIds.size,
+            canDelete = canDelete,
             onRefresh = onRefresh,
             onSelect = { selecting = true },
             onDelete = { confirmingDelete = true },
@@ -201,6 +203,7 @@ private fun GalleryHeader(
     onBack: (() -> Unit)?,
     selecting: Boolean,
     selectedCount: Int,
+    canDelete: Boolean,
     onRefresh: () -> Unit,
     onSelect: () -> Unit,
     onDelete: () -> Unit,
@@ -220,8 +223,9 @@ private fun GalleryHeader(
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = onDelete, enabled = selectedCount > 0) {
-                Text(stringResource(R.string.delete), color = if (selectedCount > 0) MaterialTheme.colorScheme.error else Color.Unspecified)
+            val deletable = canDelete && selectedCount > 0
+            TextButton(onClick = onDelete, enabled = deletable) {
+                Text(stringResource(R.string.delete), color = if (deletable) MaterialTheme.colorScheme.error else Color.Unspecified)
             }
             TextButton(onClick = onCancel) {
                 Text(stringResource(R.string.cancel), fontWeight = FontWeight.Bold)
@@ -247,7 +251,7 @@ private fun GalleryHeader(
             IconButton(onClick = onRefresh, enabled = !state.loading) {
                 Icon(painterResource(R.drawable.ic_refresh), contentDescription = stringResource(R.string.gallery_refresh))
             }
-            TextButton(onClick = onSelect, enabled = !state.items.isNullOrEmpty()) {
+            TextButton(onClick = onSelect, enabled = canDelete && !state.items.isNullOrEmpty()) {
                 Text(stringResource(R.string.gallery_select), fontWeight = FontWeight.Bold)
             }
         }
@@ -333,17 +337,7 @@ private fun CaptureCard(
                                 .aspectRatio(THUMBNAIL_ASPECT_RATIO),
                     )
                 }
-                Text(
-                    text = stringResource(R.string.capture_badge),
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    modifier =
-                        Modifier
-                            .padding(10.dp)
-                            .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
-                )
+                CaptureBadge(item.summary)
                 if (selecting) {
                     SelectionMark(selected, Modifier.align(Alignment.TopEnd).padding(10.dp))
                 }
@@ -359,7 +353,7 @@ private fun CaptureCaption(item: CaptureListItem<ImageBitmap>) {
     val warnings =
         listOfNotNull(
             stringResource(R.string.deleting).takeIf { item.deleting },
-            stringResource(R.string.capture_incomplete).takeIf { !summary.complete },
+            stringResource(incompleteText(summary.kind)).takeIf { !summary.complete },
             stringResource(R.string.capture_sync_warning).takeIf { summary.syncWarning == true },
         )
     Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
@@ -386,6 +380,46 @@ private fun CaptureCaption(item: CaptureListItem<ImageBitmap>) {
         }
     }
 }
+
+@Composable
+private fun CaptureBadge(summary: CaptureSummary) {
+    val duration = summary.durationS
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier =
+            Modifier
+                .padding(10.dp)
+                .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                .padding(horizontal = 8.dp, vertical = 3.dp),
+    ) {
+        if (summary.kind == CaptureKind.VIDEO) {
+            Icon(
+                painter = painterResource(R.drawable.ic_video),
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(14.dp),
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+        }
+        Text(
+            text =
+                when {
+                    summary.kind == CaptureKind.PHOTO -> stringResource(R.string.capture_badge)
+                    duration == null -> stringResource(R.string.capture_badge_video)
+                    else -> stringResource(R.string.capture_badge_video_duration, formatDuration(duration))
+                },
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+            color = Color.White,
+        )
+    }
+}
+
+private fun incompleteText(kind: CaptureKind): Int =
+    when (kind) {
+        CaptureKind.PHOTO -> R.string.capture_incomplete
+        CaptureKind.VIDEO -> R.string.capture_incomplete_video
+    }
 
 @Composable
 private fun SelectionMark(
@@ -426,6 +460,15 @@ private fun CaptureListScreenPreview() {
                                 listOf(
                                     CaptureListItem(
                                         CaptureSummary("20261128-155947-000", CaptureKind.PHOTO, complete = true, syncWarning = true),
+                                    ),
+                                    CaptureListItem(
+                                        CaptureSummary(
+                                            "20261128-160312-000",
+                                            CaptureKind.VIDEO,
+                                            complete = true,
+                                            syncWarning = false,
+                                            durationS = 83.4,
+                                        ),
                                     ),
                                     CaptureListItem(
                                         CaptureSummary("20261128-154506-000", CaptureKind.PHOTO, complete = false, syncWarning = null),
