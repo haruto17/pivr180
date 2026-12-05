@@ -1645,3 +1645,67 @@ def test_main_keeps_shooting_when_usb_is_unavailable(pair: CameraPair, tmp_path:
     assert code == EXIT_OK
     assert len(list((tmp_path / "captures").iterdir())) == 1
     assert aoa_link_threads() == []
+
+
+def statuses(written: list[bytes]) -> list[str]:
+    states: list[str] = []
+    for frame in FrameDecoder().feed(b"".join(written)):
+        if frame.kind == FrameKind.JSON:
+            message = json.loads(frame.payload)
+            if message["type"] == "status":
+                states.append(message["state"])
+    return states
+
+
+def test_main_switches_to_video_and_back_on_phone_requests_then_shoots_a_photo(
+    pair: CameraPair,
+    left: AutoCamera,
+    right: AutoCamera,
+    tmp_path: Path,
+    phone: Phone,
+):
+    root = tmp_path / "captures"
+
+    def switch(mode: str) -> None:
+        switched = len(statuses(phone.port.written)) + 2
+        phone.ask({"type": "set_mode", "mode": mode})
+        assert phone.port.wait_until(
+            lambda written: (
+                len(statuses(written)) >= switched and statuses(written)[-1] == "idle"
+            )
+        )
+
+    def talk() -> None:
+        phone.greet()
+        # Not sooner: previews come only once the cameras are ready to shoot.
+        assert phone.port.wait_until(
+            lambda written: ("PREVIEW", None) in aoa_answers(written)
+        )
+        switch("video")
+        switch("photo")
+        phone.shoot()
+        assert wait_for(lambda: len(saved(root)) == 1)
+        phone.shutdown()
+
+    code = main_with_phone(
+        phone,
+        talk,
+        ["--captures-dir", str(root)],
+        open_pair=OpenPairRecorder(pair),
+        shutdown=lambda: None,
+    )
+
+    assert code == EXIT_OK
+    assert phone.answers == ["mode", "mode", "ok", "ok"]
+    assert statuses(phone.port.written)[1:5] == [
+        "switching",
+        "idle",
+        "switching",
+        "idle",
+    ]
+    for camera in (left, right):
+        assert camera.started_modes == [
+            CaptureMode.PHOTO,
+            CaptureMode.VIDEO,
+            CaptureMode.PHOTO,
+        ]

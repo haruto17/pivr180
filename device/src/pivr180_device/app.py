@@ -232,6 +232,7 @@ def main(
         preview=PreviewFrames(slot).latest,
         shutter=lambda: shutdown_request.trigger(APP_SHUTTER),
         request_shutdown=shutdown_request.request,
+        modes=modes,
     )
     code = EXIT_OK
     try:
