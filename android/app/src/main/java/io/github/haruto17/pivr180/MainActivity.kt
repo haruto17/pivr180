@@ -64,6 +64,7 @@ class MainActivity : ComponentActivity() {
                                         state = screen.state,
                                         preview = preview,
                                         onShutter = viewModel::shutter,
+                                        onSetMode = viewModel::setMode,
                                         onShutdown = viewModel::shutdown,
                                         onDismissNotice = viewModel::dismissNotice,
                                         onLoadSettings = viewModel::loadSettings,
@@ -82,6 +83,7 @@ class MainActivity : ComponentActivity() {
                                         onDismissNotice = viewModel::dismissCaptureListNotice,
                                         landscape = landscape,
                                         onBack = { navigate(Destination.CAMERA) },
+                                        canDelete = screen.state.canDelete,
                                     )
                                 }
                             }

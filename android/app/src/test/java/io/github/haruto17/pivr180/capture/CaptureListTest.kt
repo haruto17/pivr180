@@ -6,6 +6,7 @@ import io.github.haruto17.pivr180.protocol.CaptureMode
 import io.github.haruto17.pivr180.protocol.CaptureSummary
 import io.github.haruto17.pivr180.protocol.Captures
 import io.github.haruto17.pivr180.protocol.DeleteCapture
+import io.github.haruto17.pivr180.protocol.DeviceState
 import io.github.haruto17.pivr180.protocol.ErrorCode
 import io.github.haruto17.pivr180.protocol.ErrorMessage
 import io.github.haruto17.pivr180.protocol.GetThumbnail
@@ -13,6 +14,7 @@ import io.github.haruto17.pivr180.protocol.ListCaptures
 import io.github.haruto17.pivr180.protocol.Mode
 import io.github.haruto17.pivr180.protocol.Ok
 import io.github.haruto17.pivr180.protocol.Side
+import io.github.haruto17.pivr180.protocol.Status
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -309,6 +311,18 @@ class CaptureListTest {
         controller.deleteCapture(captureId(2))
 
         assertEquals(0, sent.size)
+    }
+
+    @Test
+    fun `does not delete a capture while recording`() {
+        val controller = started()
+        controller.loaded(1)
+        controller.receive(Status(DeviceState.RECORDING, captureCount = 1, freeBytes = 1_000, lastCapture = null, elapsedS = 3))
+
+        controller.deleteCapture(captureId(1))
+
+        assertEquals(0, sent.size)
+        assertFalse(item(1).deleting)
     }
 
     @Test

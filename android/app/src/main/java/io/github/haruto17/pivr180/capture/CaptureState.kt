@@ -15,10 +15,31 @@ data class CaptureState<out I>(
     val captureList: CaptureListState<I> = CaptureListState(),
     val settings: SettingsState = SettingsState.NotLoaded,
 ) {
+    val recording: Boolean get() = status?.state == DeviceState.RECORDING
+
     val canShutter: Boolean
-        get() = status != null && status.state != DeviceState.CAPTURING && !shutterPending && shutdown == ShutdownState.NONE
+        get() =
+            status != null &&
+                status.state != DeviceState.CAPTURING &&
+                mode !is ModeState.Switching &&
+                !shutterPending &&
+                shutdown == ShutdownState.NONE
 
     val canShutdown: Boolean get() = shutdown == ShutdownState.NONE
+
+    val canChangeMode: Boolean
+        get() =
+            status != null &&
+                status.state != DeviceState.CAPTURING &&
+                !recording &&
+                mode != ModeState.Loading &&
+                mode !is ModeState.Switching &&
+                !shutterPending &&
+                shutdown == ShutdownState.NONE
+
+    val canDelete: Boolean get() = !recording
+
+    val canChangeSettings: Boolean get() = !recording
 }
 
 sealed interface ModeState {
@@ -29,6 +50,11 @@ sealed interface ModeState {
     ) : ModeState
 
     data object Unknown : ModeState
+
+    data class Switching(
+        val mode: CaptureMode,
+        val previous: ModeState,
+    ) : ModeState
 }
 
 data class LastCaptureThumbnails<out I>(
@@ -65,6 +91,10 @@ enum class NoticeKind {
     SHUTTER_FAILED,
     SHUTDOWN_FAILED,
     MODE_FAILED,
+    MODE_SWITCH_FAILED,
+    RECORDING_START_FAILED,
+    RECORDING_STOP_FAILED,
+    RECORDING_STOPPED,
     PREVIEW_FAILED,
     MESSAGE_REJECTED,
 }
