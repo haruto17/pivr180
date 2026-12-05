@@ -127,6 +127,8 @@ Pi は `status` を要求なしで送る。ハンドシェイクの直後と、�
 
 - Pi は起動したとき写真モードで始まる。モードは Pi が持ち、つなぎ直しても変わらない。アプリは接続したら `get_mode` で今のモードを読む。
 - `set_mode` でモードを切り替える。応答の `mode` は切り替えた後のモード。
+- 今と違うモードの `set_mode` を受けると、Pi はカメラを止めて設定し直し、左右の同期を待ち直す。数秒かかるので、Pi は切り替えを始めたらすぐ `mode` で応え、終わるまで `status` の `state` を `switching` にする。終わると `idle` に戻る。
+- `switching` の間は、`shutter` に `cameras_not_ready` の `error` で応える。プレビューのフレームも届かない。
 - 動画モードでは、`shutter` で録画を始め、録画中にもう一度 `shutter` を送ると止める。どちらも `ok` で応え、録画の開始と停止は `status` の `state`（`recording` になり、`idle` に戻る）で届く。
 - Pi は次のときに録画を自動で止め、ファイルを閉じる。
   - 空き容量が 5 GB を下回ったとき
@@ -143,6 +145,6 @@ Pi は `status` を要求なしで送る。ハンドシェイクの直後と、�
 | 1 | 最初のバージョン |
 | 2 | `stop_preview` と `start_preview` を足した |
 | 3 | 撮影設定に、手動露出の `exposure_mode`、`exposure_time_us`、`analogue_gain` を足した |
-| 4 | 撮影モードに `video` を、`status` に `recording` の状態と `elapsed_s` を、`captures` の各項目に `kind` と `duration_s` を、エラーコードに `recording_in_progress` を足した |
+| 4 | 撮影モードに `video` を、`status` に `recording` と `switching` の状態と `elapsed_s` を、`captures` の各項目に `kind` と `duration_s` を、エラーコードに `recording_in_progress` を足した |
 
 メッセージや項目を足す・変えるときは、`aoa.schema.json` と例を直し、プロトコルのバージョンを上げる。どのメッセージも知らない項目を受け付けないので、古いアプリと新しい Pi が混ざると、ハンドシェイクで分かる。
