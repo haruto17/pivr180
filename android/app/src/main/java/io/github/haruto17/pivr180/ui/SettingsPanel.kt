@@ -29,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -64,6 +65,7 @@ internal fun SettingsPanel(
     onChange: (CameraSettings) -> Unit,
     modifier: Modifier = Modifier,
     landscape: Boolean = false,
+    enabled: Boolean = true,
 ) {
     val settings = (state as? SettingsState.Loaded)?.settings
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -85,11 +87,11 @@ internal fun SettingsPanel(
                             .verticalScroll(rememberScrollState())
                             .padding(16.dp),
                 ) {
-                    SettingContent(state, tab, onLoad, onChange)
+                    SettingContent(state, tab, onLoad, onChange, enabled)
                 }
             }
         } else {
-            SettingContent(state, tab, onLoad, onChange)
+            SettingContent(state, tab, onLoad, onChange, enabled)
             SettingCards(settings, tab, onSelectTab, shortTitles = false)
         }
     }
@@ -101,6 +103,7 @@ private fun SettingContent(
     tab: SettingTab,
     onLoad: () -> Unit,
     onChange: (CameraSettings) -> Unit,
+    enabled: Boolean,
 ) {
     when (state) {
         SettingsState.NotLoaded, SettingsState.Loading -> {
@@ -123,18 +126,22 @@ private fun SettingContent(
         is SettingsState.Loaded -> {
             when (tab) {
                 SettingTab.EXPOSURE -> {
-                    ExposurePanel(state.settings, onChange)
+                    ExposurePanel(state.settings, enabled, onChange)
                 }
 
                 SettingTab.WHITE_BALANCE -> {
                     WhiteBalancePanel(
                         state.settings.whiteBalance,
+                        enabled,
                     ) { onChange(state.settings.copy(whiteBalance = it)) }
                 }
 
                 SettingTab.CONTRAST -> {
-                    ContrastPanel(state.settings.contrast) { onChange(state.settings.copy(contrast = it)) }
+                    ContrastPanel(state.settings.contrast, enabled) { onChange(state.settings.copy(contrast = it)) }
                 }
+            }
+            if (!enabled) {
+                PanelMessage(stringResource(R.string.settings_locked_recording))
             }
             val result = state.result
             if (result is SaveResult.Failed) {
@@ -247,6 +254,7 @@ private fun SettingCard(
 @Composable
 private fun ExposurePanel(
     settings: CameraSettings,
+    enabled: Boolean,
     onChange: (CameraSettings) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -255,6 +263,7 @@ private fun ExposurePanel(
             selected = settings.exposureMode.ordinal,
             onSelect = { onChange(settings.copy(exposureMode = ExposureMode.entries[it])) },
             modifier = Modifier.fillMaxWidth(),
+            enabled = { enabled },
         )
         when (settings.exposureMode) {
             ExposureMode.AUTO -> {
@@ -265,6 +274,7 @@ private fun ExposurePanel(
                     range = SettingValues.exposureValueRange,
                     valueText = SettingValues::exposureValueLabel,
                     middleText = "0",
+                    enabled = enabled,
                 ) { onChange(settings.copy(exposureValue = it)) }
             }
 
@@ -274,12 +284,14 @@ private fun ExposurePanel(
                     stepTexts = ExposureSteps.exposureTimesUs.map(ExposureSteps::shutterLabel),
                     currentText = ExposureSteps.shutterLabel(settings.exposureTimeUs),
                     index = ExposureSteps.nearestExposureTimeIndex(settings.exposureTimeUs),
+                    enabled = enabled,
                 ) { onChange(settings.copy(exposureTimeUs = ExposureSteps.exposureTimesUs[it])) }
                 IndexSlider(
                     label = stringResource(R.string.iso),
                     stepTexts = ExposureSteps.isoSpeeds.map(Int::toString),
                     currentText = ExposureSteps.iso(settings.analogueGain).toString(),
                     index = ExposureSteps.nearestAnalogueGainIndex(settings.analogueGain),
+                    enabled = enabled,
                 ) { onChange(settings.copy(analogueGain = ExposureSteps.analogueGains[it])) }
             }
         }
@@ -295,6 +307,7 @@ private fun exposureModeText(mode: ExposureMode): Int =
 @Composable
 private fun ContrastPanel(
     contrast: Double,
+    enabled: Boolean,
     onChange: (Double) -> Unit,
 ) {
     StepperSlider(
@@ -304,6 +317,7 @@ private fun ContrastPanel(
         range = SettingValues.contrastRange,
         valueText = SettingValues::contrastLabel,
         middleText = SettingValues.contrastLabel((SettingValues.contrastRange.start + SettingValues.contrastRange.endInclusive) / 2),
+        enabled = enabled,
         onChange = onChange,
     )
 }
@@ -311,17 +325,22 @@ private fun ContrastPanel(
 @Composable
 private fun WhiteBalancePanel(
     selected: WhiteBalance,
+    enabled: Boolean,
     onSelect: (WhiteBalance) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     Row(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        modifier =
+            Modifier
+                .horizontalScroll(rememberScrollState())
+                .alpha(if (enabled) 1f else DISABLED_ALPHA),
     ) {
         WhiteBalance.entries.forEach {
             val isSelected = it == selected
             Surface(
                 onClick = { onSelect(it) },
+                enabled = enabled,
                 shape = CircleShape,
                 color = if (isSelected) colors.primaryContainer else colors.surfaceContainer,
                 border = if (isSelected) BorderStroke(1.5.dp, colors.primary) else BorderStroke(1.dp, colors.outline),
@@ -357,6 +376,7 @@ private fun StepperSlider(
     range: ClosedFloatingPointRange<Double>,
     valueText: (Double) -> String,
     middleText: String,
+    enabled: Boolean,
     onChange: (Double) -> Unit,
 ) {
     // Not sent on every move: each set_settings makes the Pi apply the controls and save them to its SD card.
@@ -364,7 +384,7 @@ private fun StepperSlider(
     val shown = dragging?.let { SettingValues.toStep(it.toDouble()) } ?: value
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            StepButton(R.drawable.ic_minus, R.string.decrease, enabled = value > range.start) {
+            StepButton(R.drawable.ic_minus, R.string.decrease, enabled = enabled && value > range.start) {
                 onChange(SettingValues.stepped(value, -1, range))
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
@@ -382,7 +402,7 @@ private fun StepperSlider(
                     }
                 }
             }
-            StepButton(R.drawable.ic_plus, R.string.increase, enabled = value < range.endInclusive) {
+            StepButton(R.drawable.ic_plus, R.string.increase, enabled = enabled && value < range.endInclusive) {
                 onChange(SettingValues.stepped(value, 1, range))
             }
         }
@@ -394,6 +414,7 @@ private fun StepperSlider(
                 dragging = null
             },
             valueRange = range.start.toFloat()..range.endInclusive.toFloat(),
+            enabled = enabled,
             steps = SettingValues.sliderSteps(range),
             colors = sliderColors(),
         )
@@ -442,6 +463,7 @@ private fun IndexSlider(
     stepTexts: List<String>,
     currentText: String,
     index: Int,
+    enabled: Boolean,
     onChange: (Int) -> Unit,
 ) {
     // Not sent on every move, for the same reason as StepperSlider.
@@ -465,6 +487,7 @@ private fun IndexSlider(
                 dragging = null
             },
             valueRange = 0f..stepTexts.lastIndex.toFloat(),
+            enabled = enabled,
             steps = stepTexts.size - 2,
             colors = sliderColors(),
         )

@@ -66,6 +66,7 @@
     <string name="settings_load_failed">Couldn\'t load camera settings: %1$s</string>
     <string name="settings_save_unconfirmed">Settings were sent but the Pi didn\'t answer (%1$s). Reload to see what it uses.</string>
     <string name="settings_reload">Reload</string>
+    <string name="settings_locked_recording">Settings can\'t be changed while recording</string>
     <string name="settings_save_failed">Couldn\'t change settings: %1$s. Restored the Pi\'s settings.</string>
     <string name="gallery_back">Back to camera</string>
     <string name="gallery_refresh">Refresh</string>
