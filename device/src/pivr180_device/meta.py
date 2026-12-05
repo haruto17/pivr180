@@ -4,7 +4,7 @@ from pivr180_device import __version__
 from pivr180_device.camera.base import Camera, CameraPair, Frame
 from pivr180_device.sync import SyncedPair
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def build_meta(cameras: CameraPair, synced: SyncedPair) -> dict[str, Any]:
@@ -14,6 +14,7 @@ def build_meta(cameras: CameraPair, synced: SyncedPair) -> dict[str, Any]:
     return {
         "schema_version": SCHEMA_VERSION,
         "software_version": __version__,
+        "kind": "photo",
         "cameras": {
             "left": _camera_meta(cameras.left, synced.left),
             "right": _camera_meta(cameras.right, synced.right),
