@@ -524,6 +524,39 @@ def test_closing_tells_that_the_phone_is_gone(rig: Rig):
     assert rig.disconnects == [None]
 
 
+class BlockedSettings:
+    def __init__(self, settings: CameraSettingsControl) -> None:
+        self.current = settings.current
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def apply(self, settings: CameraSettings) -> CameraSettings:
+        self.entered.set()
+        self.release.wait(timeout=5.0)
+        return settings
+
+
+def test_closing_tells_that_the_phone_is_gone_before_waiting_for_a_blocked_request(
+    rig: Rig,
+):
+    settings = BlockedSettings(rig.services.settings)
+    session = rig.open(settings=settings)
+    rig.handshake(session)
+    session.on_frame(json_frame(example("set_settings")))
+    assert settings.entered.wait(timeout=5.0)
+
+    closing = threading.Thread(target=session.on_close)
+    closing.start()
+    try:
+        closing.join(timeout=0.2)
+        told_while_blocked = (rig.disconnects == [None], closing.is_alive())
+    finally:
+        settings.release.set()
+        closing.join(timeout=5.0)
+
+    assert told_while_blocked == (True, True)
+
+
 def test_switching_back_to_photo_lets_the_shutter_shoot_again(rig: Rig):
     session = rig.open()
     rig.handshake(session)

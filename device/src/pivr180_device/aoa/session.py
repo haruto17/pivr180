@@ -256,12 +256,15 @@ class AoaSession:
         self._handle(request)
 
     def on_close(self) -> None:
+        # Not after joining the request worker: a settings change that slipped
+        # in as a recording started waits for the recording to end, and only
+        # this tells the capture loop to end it.
+        self._services.disconnected()
         if self._unsubscribe is not None:
             self._unsubscribe()
         self._preview.close()
         self._requests.close()
         self._sender.close()
-        self._services.disconnected()
 
     def _hello(self, request: Request) -> None:
         version = request.fields["protocol_version"]
