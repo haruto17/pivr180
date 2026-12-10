@@ -42,6 +42,11 @@ class ModeControl:
         with self._lock:
             return self._switching
 
+    @property
+    def is_recording(self) -> bool:
+        with self._lock:
+            return self._recording
+
     def request(self, mode: CaptureMode) -> None:
         with self._lock:
             if self._recording:
