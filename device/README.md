@@ -119,6 +119,28 @@ with open_camera_pair(left_index=0, right_index=1) as pair:
 - プレビュー中の露出/WB のコピーが失敗した場合は、その場でエラーをログに出し、次のシャッター（標準入力では `q` なども）で撮影せずに終了する（終了コード 1）。
 - 終了時（Ctrl+C を含む）は、プレビュー中のコピーを止めてからカメラを停止し、解放する。
 
+### 動画
+
+アプリで撮影モードを動画にすると、左右とも 2028×1520、30fps で開き直す。動画モードでは、シャッターで録画を始め、もう一度押すと止める。方針は [ADR 0012](../docs/adr/0012-video-capture-method.md)、保存するファイルの形は [schema/capture-files.md](../schema/capture-files.md) を参照。
+
+- 録画を始めるときに、左カメラの露出/WB の値で左右とも固定し、録画中はそのままにする。止めるとプレビュー中のコピーに戻る。
+- 左右それぞれ、Picamera2 の `JpegEncoder`（品質 100）で `main` ストリームの全フレームを `left.mjpeg`・`right.mjpeg` に書く。フレームのセンサー時刻（ns）は、書いた順に `timestamps.csv` へ 1 行ずつ追記し、そのたびに flush する。
+- 止めた後に `meta.json`（`kind: "video"`）を書く。録画の時間、停止の理由、左右のフレーム数と落ちたフレームの推定数、左右の時刻差の統計、固定した露出/WB を持つ。
+- ライブプレビュー（`lores`）は録画中も流れる。
+- 録画中は、1 秒ごとに状態（`recording` と経過秒数、空き容量）を送る。
+- 次の場合は録画を止め、それまでに書いた分を保存する。途中で失敗してもディレクトリは消さない。
+
+  | 場合 | `stop_reason` | 止めた後の状態 |
+  |---|---|---|
+  | もう一度シャッターを押した | `user` | 待機中 |
+  | 空き容量が 5 GB（5×10^9 バイト）を下回った | `low_space` | エラー |
+  | AOA の接続が切れた | `disconnected` | 待機中 |
+  | エンコードや書き込みでエラーが起きた | `error` | エラー |
+  | アプリからシャットダウンを要求された、`q` や Ctrl+C で終了した | `user` | （保存してから終了する） |
+
+- 空き容量が 5 GB を下回っているときは、録画を始めずにエラーを表示する。
+- 録画中は、撮影モードの切り替え、撮影の削除、撮影設定の変更を `recording_in_progress` で断る。録画中のディレクトリは、撮影一覧と撮影枚数に含めない。
+
 ## Android アプリとの接続（AOA）
 
 Pi 5 の USB-A につないだ Android スマホと、Android Open Accessory（AOA）でやり取りする。方針は [ADR 0011](../docs/adr/0011-control-camera-from-android-app-over-aoa.md)、フレームとメッセージの形は [schema/aoa-protocol.md](../schema/aoa-protocol.md) を参照。
@@ -143,6 +165,7 @@ Pi 5 の USB-A につないだ Android スマホと、Android Open Accessory（A
 - シャッターの要求は、撮影のトリガーのキューに入る。`--shutter stdin` では標準入力と合流する。カメラの準備ができていなければ `cameras_not_ready` で応える。
 - 撮影設定は [撮影設定](#撮影設定)、撮影一覧・サムネイル・削除は [撮影一覧と削除](#撮影一覧と削除) のとおり。
 - シャットダウンの要求には `ok` で応え、電源はその後に切る。撮影の待ち受けを終え、カメラを解放してからシャットダウンする。
+  - 録画中に要求された場合は、録画を止めて保存し終えてから（`stop_reason` は `user`）シャットダウンする。
   - 撮影中に要求された場合は、その撮影の保存が終わってからシャットダウンする。それまでに押されていたシャッターでは撮影しない。その撮影やプレビューへの復帰に失敗した場合も、カメラを解放してからシャットダウンする（終了コード 1）。
   - `--shutter stdin` で入力を待っている間でも、Enter を待たずにシャットダウンする。
   - 権限がなくシャットダウン自体に失敗した場合は、エラーをログに出して終了する（[シャットダウンの権限](#シャットダウンの権限)）。
@@ -176,8 +199,10 @@ Pi 5 の USB-A につないだ Android スマホと、Android Open Accessory（A
 
 ### 撮影一覧と削除
 
-- `list_captures` で、`--captures-dir` の撮影データを新しい順に返す。それぞれ `id`（`YYYYMMDD-HHMMSS-NNN` 形式のディレクトリ名）、`complete`（`meta.json` と左右の画像がそろっているか。保存中の電源断などで欠けたものは `false`）、`sync_warning`（`meta.json` の `sync.warning`。読めなければ `null`）を持つ。
-- `get_thumbnail` で、原寸（4056×3040）の JPEG を Pillow で長辺 480px に縮めて返す。撮影データのディレクトリには保存しない。
+- `list_captures` で、`--captures-dir` の撮影データを新しい順に返す。それぞれ `id`（`YYYYMMDD-HHMMSS-NNN` 形式のディレクトリ名）、`kind`（`photo` か `video`）、`complete`（`meta.json` と、写真なら左右の画像、動画なら `left.mjpeg`・`right.mjpeg`・`timestamps.csv` がそろっているか。保存中の電源断などで欠けたものは `false`）、`sync_warning`（`meta.json` の `sync.warning`。読めなければ `null`。動画は持たないので `null`）を持つ。
+  - `kind` は `meta.json` の `kind` で決める。`meta.json` が読めないときは、`left.mjpeg` か `right.mjpeg` があれば動画とする。
+  - 動画は、`complete` なら `duration_s`（`meta.json` の `recording.duration_ns` を秒にしたもの）を持つ。
+- `get_thumbnail` で、写真は原寸（4056×3040）の JPEG を、動画は `left.mjpeg`（右は `right.mjpeg`）の最初のフレームを、Pillow で長辺 480px に縮めて返す。撮影データのディレクトリには保存しない。
 - `delete_capture` で、ディレクトリごと削除する。元に戻せない。
 - 撮影データがない `id` には `capture_not_found` で応える。
 - 保存中の撮影は一覧に出さず、保存が終わるまで一覧の取得と削除を待たせる。

@@ -270,3 +270,56 @@ def test_a_save_reported_after_its_capture_was_deleted_stays_deleted(
 
     assert received[-1]["capture_count"] == 0
     assert received[-1]["last_capture"] is None
+
+
+def test_a_recording_is_passed_on_every_second_then_saved_then_idle(
+    root: Path, board: StatusBoard, status_validator: Draft202012Validator
+):
+    _, received = listen(board)
+
+    board.recording(0)
+    board.recording(1)
+    board.recording(2)
+    make_capture(root, "20261126-031522-000")
+    board.saved("20261126-031522-000", sync_warning=False)
+    board.show(Status.IDLE)
+
+    last = {"id": "20261126-031522-000", "sync_warning": False}
+    assert [
+        (m["state"], m.get("elapsed_s"), m["capture_count"], m["last_capture"])
+        for m in received
+    ] == [
+        ("recording", 0, 0, None),
+        ("recording", 1, 0, None),
+        ("recording", 2, 0, None),
+        ("recording", 2, 1, last),
+        ("idle", None, 1, last),
+    ]
+    for message in received:
+        status_validator.validate(message)
+
+
+def test_free_space_is_measured_again_on_each_second_of_a_recording(root: Path):
+    space = iter([FREE, FREE - 1_000, FREE - 2_000])
+    board = StatusBoard(
+        CaptureStorage(root), measure_free_bytes=lambda path: next(space)
+    )
+    _, received = listen(board)
+
+    board.recording(0)
+    board.recording(1)
+
+    assert [m["free_bytes"] for m in received] == [FREE - 1_000, FREE - 2_000]
+
+
+def test_an_error_after_a_recording_drops_the_elapsed_time(
+    board: StatusBoard, status_validator: Draft202012Validator
+):
+    _, received = listen(board)
+
+    board.recording(3)
+    board.show(Status.ERROR, "recording stopped: less than 5 GB left")
+
+    assert received[-1]["state"] == "error"
+    assert "elapsed_s" not in received[-1]
+    status_validator.validate(received[-1])

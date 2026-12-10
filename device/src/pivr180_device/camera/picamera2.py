@@ -3,12 +3,12 @@ import threading
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, BinaryIO, Protocol
 
 from PIL.Image import Image
 
 from pivr180_device.camera.base import CameraPair, CaptureMode, Controls, FrameMetadata
-from pivr180_device.storage import STILL_SIZE
+from pivr180_device.storage import JPEG_QUALITY, STILL_SIZE
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +35,63 @@ SYNC_FRAMES = (
 BUFFER_COUNT = 2
 SYNC_TIMEOUT_S = 30.0
 CAPTURE_TIMEOUT_S = 5.0
+RECORDING_STREAM = "main"
+
+FrameCallback = Callable[[int], None]
+ErrorCallback = Callable[[BaseException], None]
+MakeRecorder = Callable[[BinaryIO, FrameCallback, ErrorCallback], tuple[Any, Any]]
+
+
+def make_mjpeg_recorder(
+    output: BinaryIO, on_frame: FrameCallback, on_error: ErrorCallback
+) -> tuple[Any, Any]:
+    # Not imported at module level: picamera2 exists only as an apt package on
+    # the Pi, and this module must stay importable on a Mac.
+    from picamera2.encoders import JpegEncoder
+    from picamera2.outputs import Output
+
+    class SensorTimestampJpegEncoder(JpegEncoder):
+        # Not the encoder's own timestamp: it is in microseconds since the first
+        # frame, and timestamps.csv needs each frame's SensorTimestamp in ns.
+        # Not left to raise: MultiEncoder's output thread would end silently and
+        # every later frame would be lost without anyone knowing.
+        def do_encode(self, request: Any, stream: Any) -> tuple[Any, Any]:
+            try:
+                timestamp_ns = int(request.get_metadata()["SensorTimestamp"])
+                return self.encode_func(request, stream), timestamp_ns
+            except Exception as error:
+                logger.exception("failed to encode a frame")
+                on_error(error)
+                return None, None
+            finally:
+                request.release()
+
+    class MjpegOutput(Output):
+        def __init__(self) -> None:
+            super().__init__()
+            self._failed = False
+
+        def outputframe(
+            self,
+            frame: Any,
+            keyframe: bool = True,
+            timestamp: Any = None,
+            packet: Any = None,
+            audio: bool = False,
+        ) -> None:
+            # Not written after a failure: the MJPEG file and timestamps.csv must
+            # keep listing the same frames in the same order.
+            if self._failed or frame is None:
+                return
+            try:
+                output.write(frame)
+                on_frame(timestamp)
+            except Exception as error:
+                logger.exception("failed to write a frame; dropping the rest")
+                self._failed = True
+                on_error(error)
+
+    return SensorTimestampJpegEncoder(q=JPEG_QUALITY), MjpegOutput()
 
 
 class _Image(Protocol):
@@ -75,8 +132,11 @@ class Picamera2Camera:
         sync_frames: int = SYNC_FRAMES,
         sync_timeout_s: float = SYNC_TIMEOUT_S,
         capture_timeout_s: float = CAPTURE_TIMEOUT_S,
+        make_recorder: MakeRecorder = make_mjpeg_recorder,
     ) -> None:
         self._picam2 = picam2
+        self._make_recorder = make_recorder
+        self._encoder: Any = None
         self._camera_id = camera_id
         self._sync_mode = sync_mode
         self._is_sync_server = is_sync_server
@@ -182,6 +242,27 @@ class Picamera2Camera:
                     f"within {self._capture_timeout_s}s"
                 )
             return self._preview_image
+
+    def start_recording(
+        self,
+        output: BinaryIO,
+        on_frame: FrameCallback,
+        on_error: ErrorCallback,
+    ) -> None:
+        if not self._started:
+            raise RuntimeError(f"camera {self._camera_id} is not started")
+        if self._encoder is not None:
+            raise RuntimeError(f"camera {self._camera_id} is already recording")
+        encoder, encoder_output = self._make_recorder(output, on_frame, on_error)
+        self._picam2.start_encoder(encoder, encoder_output, name=RECORDING_STREAM)
+        self._encoder = encoder
+
+    def stop_recording(self) -> None:
+        encoder = self._encoder
+        if encoder is None:
+            return
+        self._encoder = None
+        self._picam2.stop_encoder(encoder)
 
     def _on_request(self, request: Any) -> None:
         with self._preview:
