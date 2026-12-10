@@ -17,6 +17,7 @@ from pivr180_device.camera import (
 from pivr180_device.camera.picamera2 import (
     Picamera2Camera,
     Picamera2Frame,
+    make_mjpeg_recorder,
     open_camera_pair,
 )
 
@@ -108,6 +109,12 @@ class StubPicamera2:
 
     def cancel_all_and_flush(self) -> None:
         self.calls.append(("cancel_all_and_flush", None))
+
+    def start_encoder(self, encoder: Any, output: Any, name: str) -> None:
+        self.calls.append(("start_encoder", (encoder, output, name)))
+
+    def stop_encoder(self, encoder: Any) -> None:
+        self.calls.append(("stop_encoder", encoder))
 
     def _next(self, name: str, wait: float) -> StubRequest:
         self.calls.append((name, wait))
@@ -655,3 +662,191 @@ def test_open_camera_pair_rejects_same_index_for_both_sides(
         pass
 
     assert picamera2_factory.opened == {}
+
+
+class RecordingSpy:
+    def __init__(self) -> None:
+        self.made: list[tuple[Any, Any, Any]] = []
+        self.encoder = object()
+        self.output = object()
+
+    def __call__(self, output: Any, on_frame: Any, on_error: Any) -> tuple[Any, Any]:
+        self.made.append((output, on_frame, on_error))
+        return self.encoder, self.output
+
+
+def recording_camera() -> tuple[Picamera2Camera, StubPicamera2, RecordingSpy]:
+    picam2 = StubPicamera2()
+    spy = RecordingSpy()
+    camera = Picamera2Camera(
+        picam2, "cam", SERVER, is_sync_server=True, make_recorder=spy
+    )
+    camera.start(CaptureMode.VIDEO)
+    picam2.calls.clear()
+    return camera, picam2, spy
+
+
+def test_start_recording_runs_an_encoder_on_the_main_stream(tmp_path: Path):
+    camera, picam2, spy = recording_camera()
+
+    def on_frame(timestamp_ns: int) -> None:
+        pass
+
+    def on_error(error: BaseException) -> None:
+        pass
+
+    with (tmp_path / "left.mjpeg").open("wb") as output:
+        camera.start_recording(output, on_frame, on_error)
+
+    assert spy.made == [(output, on_frame, on_error)]
+    assert picam2.calls == [("start_encoder", (spy.encoder, spy.output, "main"))]
+
+
+def test_stop_recording_stops_the_encoder_once(tmp_path: Path):
+    camera, picam2, spy = recording_camera()
+    with (tmp_path / "left.mjpeg").open("wb") as output:
+        camera.start_recording(output, lambda _: None, lambda _: None)
+
+    camera.stop_recording()
+    camera.stop_recording()
+
+    assert picam2.calls[1:] == [("stop_encoder", spy.encoder)]
+
+
+def test_start_recording_refuses_a_second_recording(tmp_path: Path):
+    camera, _, _ = recording_camera()
+    with (tmp_path / "left.mjpeg").open("wb") as output:
+        camera.start_recording(output, lambda _: None, lambda _: None)
+
+        with pytest.raises(RuntimeError, match="already recording"):
+            camera.start_recording(output, lambda _: None, lambda _: None)
+
+
+def test_start_recording_raises_when_not_started(tmp_path: Path):
+    camera = make_camera(StubPicamera2())
+
+    with (
+        (tmp_path / "left.mjpeg").open("wb") as output,
+        pytest.raises(RuntimeError, match="not started"),
+    ):
+        camera.start_recording(output, lambda _: None, lambda _: None)
+
+
+class StubJpegEncoder:
+    def __init__(self, q: int | None = None) -> None:
+        self.q = q
+        self.encoded: list[Any] = []
+
+    def encode_func(self, request: Any, name: str) -> bytes:
+        self.encoded.append((request, name))
+        if request.get_metadata().get("fail"):
+            raise RuntimeError("encode failed")
+        return b"\xff\xd8frame\xff\xd9"
+
+
+class StubOutput:
+    def __init__(self) -> None:
+        self.recording = False
+
+
+@pytest.fixture
+def picamera2_encoders(monkeypatch: pytest.MonkeyPatch) -> None:
+    encoders = types.ModuleType("picamera2.encoders")
+    encoders.JpegEncoder = StubJpegEncoder  # type: ignore[attr-defined]
+    outputs = types.ModuleType("picamera2.outputs")
+    outputs.Output = StubOutput  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "picamera2", types.ModuleType("picamera2"))
+    monkeypatch.setitem(sys.modules, "picamera2.encoders", encoders)
+    monkeypatch.setitem(sys.modules, "picamera2.outputs", outputs)
+
+
+class Recorded:
+    def __init__(self) -> None:
+        self.timestamps: list[int] = []
+        self.errors: list[BaseException] = []
+
+
+def make_recorder(output: Any) -> tuple[Any, Any, Recorded]:
+    recorded = Recorded()
+    encoder, encoder_output = make_mjpeg_recorder(
+        output, recorded.timestamps.append, recorded.errors.append
+    )
+    return encoder, encoder_output, recorded
+
+
+@pytest.mark.usefixtures("picamera2_encoders")
+def test_mjpeg_recorder_encodes_at_quality_100(tmp_path: Path):
+    with (tmp_path / "left.mjpeg").open("wb") as output:
+        encoder, _, _ = make_recorder(output)
+
+    assert isinstance(encoder, StubJpegEncoder)
+    assert encoder.q == 100
+
+
+@pytest.mark.usefixtures("picamera2_encoders")
+def test_mjpeg_recorder_passes_the_sensor_timestamp_in_ns_and_releases_request(
+    tmp_path: Path,
+):
+    with (tmp_path / "left.mjpeg").open("wb") as output:
+        encoder, _, _ = make_recorder(output)
+    request = StubRequest(make_raw_metadata(SensorTimestamp=123_456_789_012_345))
+
+    result = encoder.do_encode(request, "main")
+
+    assert result == (b"\xff\xd8frame\xff\xd9", 123_456_789_012_345)
+    assert encoder.encoded == [(request, "main")]
+    assert request.released
+
+
+@pytest.mark.usefixtures("picamera2_encoders")
+def test_mjpeg_recorder_reports_an_encoding_error_and_releases_request(
+    tmp_path: Path,
+):
+    with (tmp_path / "left.mjpeg").open("wb") as output:
+        encoder, encoder_output, recorded = make_recorder(output)
+        request = StubRequest(make_raw_metadata(fail=True))
+
+        frame, timestamp = encoder.do_encode(request, "main")
+        encoder_output.outputframe(frame, True, timestamp)
+
+    assert [str(error) for error in recorded.errors] == ["encode failed"]
+    assert recorded.timestamps == []
+    assert request.released
+    assert (tmp_path / "left.mjpeg").read_bytes() == b""
+
+
+@pytest.mark.usefixtures("picamera2_encoders")
+def test_mjpeg_recorder_writes_frames_in_order_with_their_timestamps(
+    tmp_path: Path,
+):
+    with (tmp_path / "left.mjpeg").open("wb") as output:
+        _, encoder_output, recorded = make_recorder(output)
+
+        encoder_output.outputframe(b"first", True, 1_000)
+        encoder_output.outputframe(b"second", True, 2_000)
+
+    assert (tmp_path / "left.mjpeg").read_bytes() == b"firstsecond"
+    assert recorded.timestamps == [1_000, 2_000]
+    assert recorded.errors == []
+
+
+class FailingFile:
+    def __init__(self) -> None:
+        self.writes: list[bytes] = []
+
+    def write(self, data: bytes) -> int:
+        self.writes.append(data)
+        raise OSError("disk full")
+
+
+@pytest.mark.usefixtures("picamera2_encoders")
+def test_mjpeg_recorder_reports_a_write_error_and_drops_later_frames():
+    output = FailingFile()
+    _, encoder_output, recorded = make_recorder(output)
+
+    encoder_output.outputframe(b"first", True, 1_000)
+    encoder_output.outputframe(b"second", True, 2_000)
+
+    assert output.writes == [b"first"]
+    assert [str(error) for error in recorded.errors] == ["disk full"]
+    assert recorded.timestamps == []

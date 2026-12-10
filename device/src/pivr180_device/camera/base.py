@@ -1,7 +1,8 @@
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Protocol, TypedDict
+from typing import BinaryIO, Protocol, TypedDict
 
 from PIL.Image import Image
 
@@ -58,6 +59,15 @@ class Camera(Protocol):
     def capture_frame(self) -> Frame: ...
 
     def capture_preview(self) -> Image: ...
+
+    def start_recording(
+        self,
+        output: BinaryIO,
+        on_frame: Callable[[int], None],
+        on_error: Callable[[BaseException], None],
+    ) -> None: ...
+
+    def stop_recording(self) -> None: ...
 
 
 @dataclass(frozen=True)
