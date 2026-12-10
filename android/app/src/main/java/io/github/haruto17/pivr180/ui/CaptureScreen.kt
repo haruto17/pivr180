@@ -75,6 +75,7 @@ import io.github.haruto17.pivr180.protocol.WhiteBalance
 import io.github.haruto17.pivr180.ui.theme.LiveGreen
 import io.github.haruto17.pivr180.ui.theme.Orange
 import io.github.haruto17.pivr180.ui.theme.Pivr180Theme
+import io.github.haruto17.pivr180.ui.theme.RecordingRed
 
 private const val PREVIEW_ASPECT_RATIO = 1280f / 480f
 private const val OVERLAY_ALPHA = 0.55f
@@ -85,6 +86,7 @@ fun CaptureScreen(
     state: CaptureState<ImageBitmap>,
     preview: ImageBitmap?,
     onShutter: () -> Unit,
+    onSetMode: (CaptureMode) -> Unit,
     onShutdown: () -> Unit,
     onDismissNotice: () -> Unit,
     onLoadSettings: () -> Unit,
@@ -98,7 +100,8 @@ fun CaptureScreen(
     LaunchedEffect(Unit) { onLoadSettings() }
     val status = state.status
     val banners: @Composable () -> Unit = {
-        if (status?.state == DeviceState.ERROR) {
+        // Not shown with the recording-stopped notice: both would carry the same message.
+        if (status?.state == DeviceState.ERROR && state.notice?.kind != NoticeKind.RECORDING_STOPPED) {
             NoticeBanner(stringResource(R.string.device_error, status.errorMessage.orEmpty()), onDismiss = null)
         }
         state.notice?.let { NoticeBanner(stringResource(noticeText(it.kind), it.detail), onDismissNotice) }
@@ -116,6 +119,7 @@ fun CaptureScreen(
             onChange = onChangeSettings,
             modifier = modifier,
             landscape = landscape,
+            enabled = state.canChangeSettings,
         )
     }
     if (landscape) {
@@ -150,7 +154,7 @@ fun CaptureScreen(
                             .fillMaxWidth()
                             .padding(start = 16.dp, top = 8.dp),
                 ) {
-                    LivePreview(preview, Modifier.clip(RoundedCornerShape(16.dp)))
+                    LivePreview(preview, status?.elapsedS.takeIf { state.recording }, Modifier.clip(RoundedCornerShape(16.dp)))
                 }
             }
             settingsPanel(
@@ -167,15 +171,15 @@ fun CaptureScreen(
                         .fillMaxHeight()
                         .padding(top = 12.dp),
             ) {
-                ModeToggle(state.mode, vertical = true)
-                ShutterButton(enabled = state.canShutter, onClick = onShutter)
+                ModeToggle(state, onSetMode, vertical = true)
+                ShutterButton(state, onClick = onShutter)
                 LastCaptureButton(state.lastCapture, onOpenGallery)
             }
         }
     } else {
         Column(modifier = Modifier.fillMaxSize()) {
             StatusRow(state, onShutdown = { confirmingShutdown = true })
-            LivePreview(preview, Modifier.fillMaxWidth())
+            LivePreview(preview, status?.elapsedS.takeIf { state.recording }, Modifier.fillMaxWidth())
             BoxWithConstraints(modifier = Modifier.weight(1f)) {
                 Column(
                     verticalArrangement = Arrangement.SpaceBetween,
@@ -197,7 +201,7 @@ fun CaptureScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         settingsPanel(Modifier.fillMaxWidth())
-                        ModeToggle(state.mode, vertical = false)
+                        ModeToggle(state, onSetMode, vertical = false)
                     }
                 }
             }
@@ -270,11 +274,15 @@ private fun StatusRow(
 @Composable
 private fun StatusPill(state: CaptureState<ImageBitmap>) {
     val status = state.status
+    val mode = state.mode
     val colors = MaterialTheme.colorScheme
+    val elapsed = formatDuration(status?.elapsedS ?: 0)
     val (dot, text) =
         when {
             state.shutdown != ShutdownState.NONE -> Orange to stringResource(R.string.shutdown_requested)
             status == null -> colors.onSurfaceVariant to stringResource(R.string.status_waiting)
+            status.state == DeviceState.RECORDING -> RecordingRed to stringResource(R.string.status_recording, elapsed)
+            mode is ModeState.Switching -> Orange to stringResource(R.string.status_switching, stringResource(modeText(mode.mode)))
             status.state == DeviceState.IDLE -> LiveGreen to stringResource(R.string.status_ready)
             status.state == DeviceState.CAPTURING -> Orange to stringResource(R.string.status_capturing)
             else -> colors.error to stringResource(R.string.status_error)
@@ -302,6 +310,7 @@ private fun StatusPill(state: CaptureState<ImageBitmap>) {
 @Composable
 private fun LivePreview(
     preview: ImageBitmap?,
+    recordingElapsedS: Int?,
     modifier: Modifier,
 ) {
     Box(
@@ -331,6 +340,31 @@ private fun LivePreview(
                         .background(MaterialTheme.colorScheme.outline),
             )
             PreviewHalf(stringResource(R.string.side_right), Modifier.weight(1f))
+        }
+        if (recordingElapsedS != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier =
+                    Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                        .background(Color.Black.copy(alpha = OVERLAY_ALPHA), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+            ) {
+                Box(
+                    modifier =
+                        Modifier
+                            .size(6.dp)
+                            .background(RecordingRed, CircleShape),
+                )
+                Spacer(modifier = Modifier.width(5.dp))
+                Text(
+                    stringResource(R.string.rec, formatDuration(recordingElapsedS)),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                )
+            }
         }
         if (preview != null) {
             Row(
@@ -386,20 +420,37 @@ private fun noticeText(kind: NoticeKind): Int =
         NoticeKind.SHUTTER_FAILED -> R.string.notice_shutter_failed
         NoticeKind.SHUTDOWN_FAILED -> R.string.notice_shutdown_failed
         NoticeKind.MODE_FAILED -> R.string.notice_mode_failed
+        NoticeKind.MODE_SWITCH_FAILED -> R.string.notice_mode_switch_failed
+        NoticeKind.RECORDING_START_FAILED -> R.string.notice_recording_start_failed
+        NoticeKind.RECORDING_STOP_FAILED -> R.string.notice_recording_stop_failed
+        NoticeKind.RECORDING_STOPPED -> R.string.notice_recording_stopped
         NoticeKind.PREVIEW_FAILED -> R.string.notice_preview_failed
         NoticeKind.MESSAGE_REJECTED -> R.string.notice_message_rejected
     }
 
+private fun modeText(mode: CaptureMode): Int =
+    when (mode) {
+        CaptureMode.PHOTO -> R.string.mode_photo
+        CaptureMode.VIDEO -> R.string.mode_video
+    }
+
 @Composable
 private fun ModeToggle(
-    mode: ModeState,
+    state: CaptureState<ImageBitmap>,
+    onSelect: (CaptureMode) -> Unit,
     vertical: Boolean,
 ) {
+    val selected =
+        when (val mode = state.mode) {
+            is ModeState.Known -> mode.mode
+            is ModeState.Switching -> mode.mode
+            ModeState.Loading, ModeState.Unknown -> null
+        }
     SegmentedControl(
-        options = listOf(stringResource(R.string.mode_photo), stringResource(R.string.mode_video)),
-        selected = if (mode == ModeState.Known(CaptureMode.PHOTO)) 0 else null,
-        onSelect = {},
-        enabled = { it == 0 },
+        options = CaptureMode.entries.map { stringResource(modeText(it)) },
+        selected = selected?.ordinal,
+        onSelect = { onSelect(CaptureMode.entries[it]) },
+        enabled = { state.canChangeMode },
         fill = false,
         vertical = vertical,
     )
@@ -421,7 +472,7 @@ private fun ShutterRow(
         Box(modifier = Modifier.weight(1f)) {
             LastCaptureButton(state.lastCapture, onOpenGallery)
         }
-        ShutterButton(enabled = state.canShutter, onClick = onShutter)
+        ShutterButton(state, onClick = onShutter)
         Spacer(modifier = Modifier.weight(1f))
     }
 }
@@ -472,11 +523,21 @@ private fun LastCaptureButton(
 
 @Composable
 private fun ShutterButton(
-    enabled: Boolean,
+    state: CaptureState<ImageBitmap>,
     onClick: () -> Unit,
 ) {
-    val description = stringResource(R.string.shutter)
+    val enabled = state.canShutter
+    val video = state.recording || state.mode == ModeState.Known(CaptureMode.VIDEO)
+    val description =
+        stringResource(
+            when {
+                state.recording -> R.string.stop_recording
+                video -> R.string.start_recording
+                else -> R.string.shutter
+            },
+        )
     Box(
+        contentAlignment = Alignment.Center,
         modifier =
             Modifier
                 .size(80.dp)
@@ -485,9 +546,21 @@ private fun ShutterButton(
                 .border(4.dp, Color.White, CircleShape)
                 .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
                 .semantics { contentDescription = description }
-                .padding(9.dp)
-                .background(Color.White, CircleShape),
-    )
+                .padding(9.dp),
+    ) {
+        Box(
+            modifier =
+                if (state.recording) {
+                    Modifier
+                        .size(28.dp)
+                        .background(RecordingRed, RoundedCornerShape(6.dp))
+                } else {
+                    Modifier
+                        .fillMaxSize()
+                        .background(if (video) RecordingRed else Color.White, CircleShape)
+                },
+        )
+    }
 }
 
 @Preview(heightDp = 800)
@@ -519,6 +592,43 @@ private fun CaptureScreenPreview() {
                         ),
                     preview = null,
                     onShutter = {},
+                    onSetMode = {},
+                    onShutdown = {},
+                    onDismissNotice = {},
+                    onLoadSettings = {},
+                    onChangeSettings = {},
+                    onOpenGallery = {},
+                    landscape = isLandscape(maxWidth.value, maxHeight.value),
+                )
+            }
+        }
+    }
+}
+
+@Preview(heightDp = 800)
+@Preview(widthDp = 800, heightDp = 360)
+@Composable
+private fun CaptureScreenRecordingPreview() {
+    Pivr180Theme {
+        Surface {
+            BoxWithConstraints {
+                CaptureScreen(
+                    state =
+                        CaptureState(
+                            status =
+                                Status(
+                                    DeviceState.RECORDING,
+                                    captureCount = 6,
+                                    freeBytes = 466_000_000_000,
+                                    lastCapture = null,
+                                    elapsedS = 83,
+                                ),
+                            mode = ModeState.Known(CaptureMode.VIDEO),
+                            settings = SettingsState.Loaded(CameraSettings(0.0, WhiteBalance.DAYLIGHT, 1.0, ExposureMode.AUTO, 4000, 4.0)),
+                        ),
+                    preview = null,
+                    onShutter = {},
+                    onSetMode = {},
                     onShutdown = {},
                     onDismissNotice = {},
                     onLoadSettings = {},

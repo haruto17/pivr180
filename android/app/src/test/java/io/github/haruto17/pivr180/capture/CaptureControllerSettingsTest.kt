@@ -3,6 +3,7 @@ package io.github.haruto17.pivr180.capture
 import io.github.haruto17.pivr180.protocol.AppMessage
 import io.github.haruto17.pivr180.protocol.CameraSettings
 import io.github.haruto17.pivr180.protocol.CaptureMode
+import io.github.haruto17.pivr180.protocol.DeviceState
 import io.github.haruto17.pivr180.protocol.ErrorCode
 import io.github.haruto17.pivr180.protocol.ErrorMessage
 import io.github.haruto17.pivr180.protocol.ExposureMode
@@ -11,6 +12,7 @@ import io.github.haruto17.pivr180.protocol.Mode
 import io.github.haruto17.pivr180.protocol.Ok
 import io.github.haruto17.pivr180.protocol.SetSettings
 import io.github.haruto17.pivr180.protocol.Settings
+import io.github.haruto17.pivr180.protocol.Status
 import io.github.haruto17.pivr180.protocol.WhiteBalance
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -112,6 +114,34 @@ class CaptureControllerSettingsTest {
 
         assertTrue(sent.isEmpty())
         assertEquals(SettingsState.NotLoaded, settings)
+    }
+
+    @Test
+    fun `does not send settings while recording`() {
+        val controller = loaded()
+        controller.receive(Status(DeviceState.RECORDING, captureCount = 1, freeBytes = 1_000, lastCapture = null, elapsedS = 3))
+
+        controller.changeSettings(BRIGHTER)
+
+        assertTrue(sent.isEmpty())
+        assertEquals(SettingsState.Loaded(DEFAULTS), settings)
+    }
+
+    @Test
+    fun `drops a change queued behind another when recording starts and shows the device's settings`() {
+        val controller = loaded()
+        controller.changeSettings(BRIGHTER)
+        val first = sentOnly<SetSettings>()
+        controller.changeSettings(BRIGHTEST)
+        controller.receive(Status(DeviceState.RECORDING, captureCount = 1, freeBytes = 1_000, lastCapture = null, elapsedS = 0))
+        sent.clear()
+
+        controller.receive(Settings(first.id, BRIGHTER))
+        assertTrue(sent.isEmpty())
+        assertEquals(SettingsState.Loaded(BRIGHTER, result = SaveResult.Saved), settings)
+
+        controller.receive(Status(DeviceState.IDLE, captureCount = 2, freeBytes = 1_000, lastCapture = null))
+        assertTrue(sent.isEmpty())
     }
 
     @Test

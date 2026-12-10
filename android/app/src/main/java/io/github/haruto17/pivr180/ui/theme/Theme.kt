@@ -9,6 +9,7 @@ val Orange = Color(0xFFF5B04A)
 val OrangeTint = Color(0xFF2A2117)
 val LiveGreen = Color(0xFF4ADE80)
 val WarningAmber = Color(0xFFFFB454)
+val RecordingRed = Color(0xFFFF3B30)
 
 private val colors =
     darkColorScheme(
