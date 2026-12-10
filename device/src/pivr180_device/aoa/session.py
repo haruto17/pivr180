@@ -68,6 +68,7 @@ class AoaServices:
     shutter: Callable[[], None]
     request_shutdown: Callable[[], None]
     modes: ModeControl
+    disconnected: Callable[[], None]
     software_version: str = __version__
 
 
@@ -260,6 +261,7 @@ class AoaSession:
         self._preview.close()
         self._requests.close()
         self._sender.close()
+        self._services.disconnected()
 
     def _hello(self, request: Request) -> None:
         version = request.fields["protocol_version"]
@@ -341,13 +343,6 @@ class AoaSession:
         if not self._services.slot.ready:
             self._error(request, ErrorCode.CAMERAS_NOT_READY, "cameras are not ready")
             return
-        # Not answered with ok: the app would wait for a recording that cannot
-        # start yet. Not internal_error: nothing failed on the Pi.
-        if modes.mode == CaptureMode.VIDEO:
-            self._error(
-                request, ErrorCode.INVALID_MESSAGE, "recording is not available yet"
-            )
-            return
         self._services.shutter()
         self._ok(request)
 
@@ -392,6 +387,8 @@ class AoaSession:
         )
 
     def _set_settings(self, request: Request) -> None:
+        if self._refused_while_recording(request):
+            return
         try:
             self._services.settings.apply(request.fields["settings"])
         except CamerasNotReadyError as error:
@@ -418,6 +415,8 @@ class AoaSession:
         self._sender.send(thumbnail_frame(request.id, jpeg))
 
     def _delete_capture(self, request: Request) -> None:
+        if self._refused_while_recording(request):
+            return
         capture_id = request.fields["capture_id"]
         try:
             self._services.storage.delete_capture(capture_id)
@@ -429,6 +428,16 @@ class AoaSession:
         logger.info("deleted %s for %s", capture_id, self._name)
         self._ok(request)
         self._services.board.deleted(capture_id)
+
+    def _refused_while_recording(self, request: Request) -> bool:
+        if not self._services.modes.is_recording:
+            return False
+        self._error(
+            request,
+            ErrorCode.RECORDING_IN_PROGRESS,
+            f"cannot {request.type.replace('_', ' ')} while recording",
+        )
+        return True
 
     def _later(self, request: Request, handle: Callable[[Request], None]) -> None:
         def job() -> None:

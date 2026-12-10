@@ -1,3 +1,4 @@
+import errno
 import io
 import itertools
 import json
@@ -1948,3 +1949,114 @@ def test_main_switches_to_video_and_back_on_phone_requests_then_shoots_a_photo(
             CaptureMode.VIDEO,
             CaptureMode.PHOTO,
         ]
+
+
+@pytest.fixture
+def any_free_space(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Not the disk's real free space: the tests must not depend on the host.
+    monkeypatch.setattr("pivr180_device.recording.MIN_FREE_BYTES", 0)
+
+
+def start_recording_from(phone: Phone) -> None:
+    phone.greet()
+    # Not sooner: previews come only once the cameras are ready to shoot.
+    assert phone.port.wait_until(
+        lambda written: ("PREVIEW", None) in aoa_answers(written)
+    )
+    switched = len(statuses(phone.port.written)) + 2
+    phone.ask({"type": "set_mode", "mode": "video"})
+    assert phone.port.wait_until(
+        lambda written: (
+            len(statuses(written)) >= switched and statuses(written)[-1] == "idle"
+        )
+    )
+    phone.ask({"type": "shutter"})
+    assert phone.port.wait_until(lambda written: "recording" in statuses(written))
+
+
+def stop_reasons(root: Path) -> list[str]:
+    return [
+        read_meta(directory)["recording"]["stop_reason"]
+        for directory in saved(root)
+        if (directory / "meta.json").exists()
+    ]
+
+
+@pytest.mark.usefixtures("any_free_space")
+def test_main_records_on_the_phone_s_shutters_in_video_mode(
+    pair: CameraPair, tmp_path: Path, phone: Phone
+):
+    root = tmp_path / "captures"
+
+    def talk() -> None:
+        start_recording_from(phone)
+        phone.ask({"type": "shutter"})
+        assert wait_for(lambda: stop_reasons(root) == ["user"])
+        assert phone.port.wait_until(lambda written: statuses(written)[-1] == "idle")
+        phone.shutdown()
+
+    code = main_with_phone(
+        phone,
+        talk,
+        ["--captures-dir", str(root)],
+        open_pair=OpenPairRecorder(pair),
+        shutdown=lambda: None,
+    )
+
+    assert code == EXIT_OK
+    assert phone.answers == ["mode", "ok", "ok", "ok"]
+
+
+@pytest.mark.usefixtures("any_free_space")
+def test_main_saves_the_recording_under_way_then_powers_off_on_a_phone_request(
+    pair: CameraPair,
+    left: AutoCamera,
+    right: AutoCamera,
+    tmp_path: Path,
+    phone: Phone,
+):
+    open_pair = OpenPairRecorder(pair)
+    root = tmp_path / "captures"
+    shutdown = ShutdownRecorder(
+        lambda: open_pair.closed,
+        lambda: left.recording or right.recording,
+        lambda: stop_reasons(root),
+    )
+
+    def talk() -> None:
+        start_recording_from(phone)
+        phone.shutdown()
+
+    code = main_with_phone(
+        phone,
+        talk,
+        ["--captures-dir", str(root)],
+        open_pair=open_pair,
+        shutdown=shutdown,
+    )
+
+    assert code == EXIT_OK
+    assert shutdown.calls == [(True, False, ["user"])]
+
+
+@pytest.mark.usefixtures("any_free_space")
+def test_main_stops_the_recording_when_the_phone_is_unplugged(
+    pair: CameraPair, tmp_path: Path, phone: Phone
+):
+    root = tmp_path / "captures"
+
+    def talk() -> None:
+        start_recording_from(phone)
+        phone.port.write_error = OSError(errno.ENODEV, "No such device")
+        assert wait_for(lambda: stop_reasons(root) == ["disconnected"])
+
+    code = main_with_phone(
+        phone,
+        talk,
+        ["--captures-dir", str(root)],
+        open_pair=OpenPairRecorder(pair),
+        shutdown=lambda: None,
+    )
+
+    assert code == EXIT_OK
+    assert stop_reasons(root) == ["disconnected"]

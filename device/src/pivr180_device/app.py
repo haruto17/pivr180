@@ -286,6 +286,7 @@ def main(
         shutter=lambda: shutdown_request.trigger(APP_SHUTTER),
         request_shutdown=shutdown_request.request,
         modes=modes,
+        disconnected=partial(stop_recording, StopReason.DISCONNECTED),
     )
     code = EXIT_OK
     try:
