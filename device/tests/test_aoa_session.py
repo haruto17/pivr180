@@ -30,7 +30,7 @@ from pivr180_device.aoa.session import (
     AoaSession,
     PreviewStream,
 )
-from pivr180_device.camera import CameraPair, FrameMetadata
+from pivr180_device.camera import CameraPair, CaptureMode, FrameMetadata
 from pivr180_device.camera.fake import FakeCamera, FakeFrame
 from pivr180_device.camera_settings import (
     CameraSettings,
@@ -38,6 +38,7 @@ from pivr180_device.camera_settings import (
     SettingsFile,
 )
 from pivr180_device.exposure import ExposureSettings, ExposureSync
+from pivr180_device.mode import ModeControl
 from pivr180_device.preview import PreviewFrames
 from pivr180_device.slot import CameraSlot, LiveCameras
 from pivr180_device.status import Status, StatusBoard
@@ -72,9 +73,7 @@ def example(name: str) -> dict[str, Any]:
 REQUEST_EXAMPLES = [
     pytest.param(path.stem, id=path.stem)
     for path in sorted(REQUEST_EXAMPLES_DIR.glob("*.json"))
-    # Not answered like the others: set_mode_video is refused until the cameras
-    # can switch to video.
-    if path.stem not in {"hello", "set_mode_video"}
+    if path.stem != "hello"
 ]
 
 
@@ -140,6 +139,10 @@ def messages(written: list[bytes]) -> list[dict[str, Any]]:
     ]
 
 
+def statuses(written: list[bytes]) -> list[dict[str, Any]]:
+    return [message for message in messages(written) if message["type"] == "status"]
+
+
 def previews(written: list[bytes]) -> list[Frame]:
     return [frame for frame in decode(written) if frame.kind == FrameKind.PREVIEW]
 
@@ -192,7 +195,9 @@ class Rig:
     right: FakeCamera
     exposure: ExposureSync
     services: AoaServices
+    modes: ModeControl
     shutters: list[None] = field(default_factory=list)
+    switches: list[None] = field(default_factory=list)
     shutdowns: list[None] = field(default_factory=list)
     sessions: list[AoaSession] = field(default_factory=list)
 
@@ -272,7 +277,9 @@ def rig(tmp_path: Path) -> Iterator[Rig]:
         right=right,
         exposure=exposure,
         services=None,  # type: ignore[arg-type]
+        modes=None,  # type: ignore[arg-type]
     )
+    rig.modes = ModeControl(lambda: rig.switches.append(None), board)
     rig.services = AoaServices(
         slot=slot,
         storage=storage,
@@ -282,6 +289,7 @@ def rig(tmp_path: Path) -> Iterator[Rig]:
         preview=PreviewFrames(slot, min_interval_s=0).latest,
         shutter=lambda: rig.shutters.append(None),
         request_shutdown=lambda: rig.shutdowns.append(None),
+        modes=rig.modes,
         software_version="0.1.0",
     )
     with slot.attach(LiveCameras(pair=pair, exposure=exposure)):
@@ -416,7 +424,7 @@ def test_settings_set_from_the_app_are_saved_for_the_next_start(
     )
 
 
-def test_mode_is_photo(rig: Rig):
+def test_mode_is_photo_until_switched(rig: Rig):
     session = rig.open()
     rig.handshake(session)
 
@@ -426,22 +434,102 @@ def test_mode_is_photo(rig: Rig):
     for request_id in (5, 6):
         frame = rig.wait_for_answer("mode", request_id)
         assert json.loads(frame.payload)["mode"] == "photo"
+    assert rig.switches == []
 
 
-def test_video_mode_is_refused_and_mode_stays_photo(
+def test_switching_to_video_answers_at_once_and_shows_switching_until_switched(
     rig: Rig, device_message: Draft202012Validator
 ):
     session = rig.open()
     rig.handshake(session)
 
     session.on_frame(json_frame(example("set_mode_video")))
-    error = json.loads(rig.wait_for_answer("error", 6).payload)
+    answer = json.loads(rig.wait_for_answer("mode", 6).payload)
+    rig.wait_for_message(lambda message: message.get("state") == "switching")
+    session.on_frame(json_frame(example("get_mode")))
+    mode = json.loads(rig.wait_for_answer("mode", 5).payload)
+    rig.modes.switched(CaptureMode.VIDEO)
+    assert rig.port.wait_until(lambda written: len(statuses(written)) == 3)
+
+    assert answer["mode"] == "video"
+    device_message.validate(answer)
+    assert mode["mode"] == "video"
+    assert rig.switches == [None]
+    assert [m["state"] for m in statuses(rig.port.written)] == [
+        "idle",
+        "switching",
+        "idle",
+    ]
+
+
+def test_shutter_is_refused_while_switching(
+    rig: Rig, device_message: Draft202012Validator
+):
+    session = rig.open()
+    rig.handshake(session)
+    session.on_frame(json_frame(example("set_mode_video")))
+    rig.wait_for_answer("mode", 6)
+
+    session.on_frame(json_frame(example("shutter")))
+    error = json.loads(rig.wait_for_answer("error", 2).payload)
+
+    assert error["code"] == "cameras_not_ready"
+    device_message.validate(error)
+    assert rig.shutters == []
+
+
+def test_shutter_takes_no_photo_in_video_mode(
+    rig: Rig, device_message: Draft202012Validator
+):
+    session = rig.open()
+    rig.handshake(session)
+    session.on_frame(json_frame(example("set_mode_video")))
+    rig.wait_for_answer("mode", 6)
+    rig.modes.switched(CaptureMode.VIDEO)
+
+    session.on_frame(json_frame(example("shutter")))
+    error = json.loads(rig.wait_for_answer("error", 2).payload)
+
+    assert error["code"] == "invalid_message"
+    assert error["message"] == "recording is not available yet"
+    device_message.validate(error)
+    assert rig.shutters == []
+
+
+def test_switching_back_to_photo_lets_the_shutter_shoot_again(rig: Rig):
+    session = rig.open()
+    rig.handshake(session)
+    session.on_frame(json_frame(example("set_mode_video")))
+    rig.wait_for_answer("mode", 6)
+    rig.modes.switched(CaptureMode.VIDEO)
+
+    session.on_frame(json_frame({"type": "set_mode", "id": 7, "mode": "photo"}))
+    answer = json.loads(rig.wait_for_answer("mode", 7).payload)
+    rig.modes.switched(CaptureMode.PHOTO)
+    session.on_frame(json_frame(example("shutter")))
+    rig.wait_for_answer("ok", 2)
+
+    assert answer["mode"] == "photo"
+    assert rig.switches == [None, None]
+    assert rig.shutters == [None]
+
+
+def test_set_mode_is_refused_while_recording(
+    rig: Rig, device_message: Draft202012Validator
+):
+    session = rig.open()
+    rig.handshake(session)
+
+    with rig.modes.recording():
+        session.on_frame(json_frame(example("set_mode_video")))
+        error = json.loads(rig.wait_for_answer("error", 6).payload)
     session.on_frame(json_frame(example("get_mode")))
     mode = json.loads(rig.wait_for_answer("mode", 5).payload)
 
-    assert error["code"] == "invalid_message"
+    assert error["code"] == "recording_in_progress"
     device_message.validate(error)
     assert mode["mode"] == "photo"
+    assert rig.switches == []
 
 
 def test_lists_captures_newest_first(rig: Rig):

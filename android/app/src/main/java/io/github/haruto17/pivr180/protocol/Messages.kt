@@ -245,6 +245,9 @@ enum class DeviceState {
     @SerialName("recording")
     RECORDING,
 
+    @SerialName("switching")
+    SWITCHING,
+
     @SerialName("error")
     ERROR,
 }

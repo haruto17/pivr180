@@ -17,8 +17,6 @@ from pivr180_device.aoa.frame import (
 )
 from pivr180_device.aoa.link import Connection
 from pivr180_device.aoa.messages import (
-    PHOTO_MODE,
-    VIDEO_MODE,
     ErrorCode,
     InvalidRequestError,
     Request,
@@ -26,8 +24,10 @@ from pivr180_device.aoa.messages import (
     parse_request,
 )
 from pivr180_device.aoa.sender import Delivery, FrameSender
+from pivr180_device.camera.base import CaptureMode
 from pivr180_device.camera_settings import CameraSettingsControl, CamerasNotReadyError
 from pivr180_device.captures_api import capture_thumbnail, summarize_captures
+from pivr180_device.mode import ModeControl, RecordingInProgressError
 from pivr180_device.preview import MAX_FPS
 from pivr180_device.slot import CameraSlot
 from pivr180_device.status import StatusBoard, StatusMessage
@@ -67,6 +67,7 @@ class AoaServices:
     preview: Callable[[], bytes | None]
     shutter: Callable[[], None]
     request_shutdown: Callable[[], None]
+    modes: ModeControl
     software_version: str = __version__
 
 
@@ -304,7 +305,7 @@ class AoaSession:
             case "get_settings":
                 self._send_settings(request)
             case "get_mode":
-                self._send({"type": "mode", "id": request.id, "mode": PHOTO_MODE})
+                self._send_mode(request, self._services.modes.mode)
             case "set_mode":
                 self._set_mode(request)
             case "shutdown":
@@ -331,21 +332,39 @@ class AoaSession:
                 )
 
     def _shutter(self, request: Request) -> None:
+        modes = self._services.modes
+        if modes.switching:
+            self._error(
+                request, ErrorCode.CAMERAS_NOT_READY, "cameras are switching modes"
+            )
+            return
         if not self._services.slot.ready:
             self._error(request, ErrorCode.CAMERAS_NOT_READY, "cameras are not ready")
+            return
+        # Not answered with ok: the app would wait for a recording that cannot
+        # start yet. Not internal_error: nothing failed on the Pi.
+        if modes.mode == CaptureMode.VIDEO:
+            self._error(
+                request, ErrorCode.INVALID_MESSAGE, "recording is not available yet"
+            )
             return
         self._services.shutter()
         self._ok(request)
 
     def _set_mode(self, request: Request) -> None:
-        # Not answered with mode video yet: the cameras cannot be set up for
-        # recording, and answering photo would hide the refusal.
-        if request.fields["mode"] == VIDEO_MODE:
-            self._error(
-                request, ErrorCode.INVALID_MESSAGE, "video mode is not available yet"
-            )
+        mode = CaptureMode(request.fields["mode"])
+        try:
+            self._services.modes.request(mode)
+        except RecordingInProgressError as error:
+            self._error(request, ErrorCode.RECORDING_IN_PROGRESS, str(error))
             return
-        self._send({"type": "mode", "id": request.id, "mode": PHOTO_MODE})
+        # Not waiting for the switch to end: restarting and resyncing the
+        # cameras takes about as long as the app waits for an answer, and the
+        # status tells when it ends.
+        self._send_mode(request, mode)
+
+    def _send_mode(self, request: Request, mode: CaptureMode) -> None:
+        self._send({"type": "mode", "id": request.id, "mode": str(mode)})
 
     def _shutdown(self, request: Request) -> None:
         logger.info("%s asked to shut down", self._name)

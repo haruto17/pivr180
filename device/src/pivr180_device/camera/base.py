@@ -1,8 +1,14 @@
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 from typing import Protocol, TypedDict
 
 from PIL.Image import Image
+
+
+class CaptureMode(StrEnum):
+    PHOTO = "photo"
+    VIDEO = "video"
 
 
 @dataclass(frozen=True)
@@ -41,7 +47,7 @@ class Camera(Protocol):
     @property
     def model(self) -> str: ...
 
-    def start(self) -> None: ...
+    def start(self, mode: CaptureMode = CaptureMode.PHOTO) -> None: ...
 
     def stop(self) -> None: ...
 
@@ -59,10 +65,10 @@ class CameraPair:
     left: Camera
     right: Camera
 
-    def start(self) -> None:
-        self.left.start()
+    def start(self, mode: CaptureMode = CaptureMode.PHOTO) -> None:
+        self.left.start(mode)
         try:
-            self.right.start()
+            self.right.start(mode)
         except BaseException:
             self.left.stop()
             raise

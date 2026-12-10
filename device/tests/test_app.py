@@ -29,10 +29,11 @@ from pivr180_device.app import (
     stdin_triggers,
 )
 from pivr180_device.app import main as capture_main
-from pivr180_device.camera import CameraPair, Controls, FrameMetadata
+from pivr180_device.camera import CameraPair, CaptureMode, Controls, FrameMetadata
 from pivr180_device.camera.fake import FakeCamera, FakeFrame
 from pivr180_device.camera_settings import CameraSettingsControl, SettingsFile
 from pivr180_device.exposure import ExposureSync
+from pivr180_device.mode import MODE_SWITCH, ModeControl
 from pivr180_device.shutdown import ShutdownRequest
 from pivr180_device.slot import CameraSlot
 from pivr180_device.status import Status, StatusBoard
@@ -599,6 +600,164 @@ def test_waits_for_both_cameras_to_sync_before_preview(
     assert left.controls_history == []
     assert not left.started
     assert not right.started
+
+
+def switches(modes: ModeControl, *steps: CaptureMode | None) -> Iterator[object]:
+    for step in steps:
+        if step is None:
+            yield None
+        else:
+            modes.request(step)
+            yield MODE_SWITCH
+
+
+def test_starts_in_photo_mode(
+    pair: CameraPair, left: AutoCamera, right: AutoCamera, storage: CaptureStorage
+):
+    run(pair, storage, [], modes=ModeControl(lambda: None))
+
+    assert left.started_modes == [CaptureMode.PHOTO]
+    assert right.started_modes == [CaptureMode.PHOTO]
+
+
+def test_switching_modes_restarts_the_cameras_and_waits_for_sync_again(
+    pair: CameraPair, left: AutoCamera, right: AutoCamera, storage: CaptureStorage
+):
+    slot = CameraSlot()
+    modes = ModeControl(lambda: None)
+    log: list[tuple[object, ...]] = []
+    start, stop, sync = left.start, left.stop, right.capture_metadata
+
+    def recording_start(mode: CaptureMode = CaptureMode.PHOTO) -> None:
+        log.append(("start", mode, slot.ready))
+        start(mode)
+
+    def recording_stop() -> None:
+        log.append(("stop", slot.ready))
+        stop()
+
+    def recording_sync() -> FrameMetadata:
+        if log[-1][0] == "start":
+            log.append(("sync", slot.ready))
+        return sync()
+
+    left.start = recording_start  # type: ignore[method-assign]
+    left.stop = recording_stop  # type: ignore[method-assign]
+    right.capture_metadata = recording_sync  # type: ignore[method-assign]
+
+    run(
+        pair,
+        storage,
+        switches(modes, CaptureMode.VIDEO, CaptureMode.PHOTO),
+        slot=slot,
+        modes=modes,
+    )
+
+    assert log == [
+        ("start", CaptureMode.PHOTO, False),
+        ("sync", False),
+        ("stop", False),
+        ("start", CaptureMode.VIDEO, False),
+        ("sync", False),
+        ("stop", False),
+        ("start", CaptureMode.PHOTO, False),
+        ("sync", False),
+        ("stop", False),
+    ]
+    assert right.started_modes == [
+        CaptureMode.PHOTO,
+        CaptureMode.VIDEO,
+        CaptureMode.PHOTO,
+    ]
+
+
+def test_switching_to_the_current_mode_keeps_the_cameras_running(
+    pair: CameraPair, left: AutoCamera, storage: CaptureStorage
+):
+    modes = ModeControl(lambda: None)
+
+    run(pair, storage, [MODE_SWITCH], modes=modes)
+
+    assert left.started_modes == [CaptureMode.PHOTO]
+    assert not modes.switching
+
+
+def test_shows_switching_until_the_cameras_are_ready_in_the_new_mode(
+    pair: CameraPair, storage: CaptureStorage
+):
+    board = StatusBoard(storage, measure_free_bytes=lambda path: 1)
+    modes = ModeControl(lambda: None, board)
+    states: list[str] = []
+    board.subscribe(lambda message: states.append(message["state"]))
+
+    run(
+        pair,
+        storage,
+        switches(modes, CaptureMode.VIDEO, CaptureMode.PHOTO),
+        board=board,
+        modes=modes,
+    )
+
+    assert states == ["idle", "switching", "idle", "switching", "idle"]
+    assert not modes.switching
+
+
+def test_takes_no_photo_in_video_mode_and_shoots_again_after_switching_back(
+    pair: CameraPair, storage: CaptureStorage
+):
+    board = StatusRecorder(storage)
+    modes = ModeControl(lambda: None, board)
+
+    run(
+        pair,
+        storage,
+        switches(modes, CaptureMode.VIDEO, None, CaptureMode.PHOTO, None),
+        board=board,
+        modes=modes,
+    )
+
+    assert board.statuses == [
+        Status.IDLE,
+        Status.IDLE,
+        Status.IDLE,
+        Status.CAPTURING,
+        Status.IDLE,
+    ]
+    [directory] = captures(storage)
+    assert (directory / "left.jpg").read_bytes() == b"left-jpeg"
+
+
+def test_restores_the_saved_settings_after_each_switch(
+    pair: CameraPair,
+    left: AutoCamera,
+    right: AutoCamera,
+    storage: CaptureStorage,
+    tmp_path: Path,
+):
+    slot = CameraSlot()
+    modes = ModeControl(lambda: None)
+    path = tmp_path / "saved_settings.json"
+    path.write_text(
+        json.dumps({"exposure_value": 1.0, "white_balance": "cloudy", "contrast": 0.5}),
+        encoding="utf-8",
+    )
+
+    run(
+        pair,
+        storage,
+        switches(modes, CaptureMode.VIDEO, CaptureMode.PHOTO),
+        slot=slot,
+        settings=CameraSettingsControl(slot, SettingsFile(path)),
+        modes=modes,
+    )
+
+    for camera in (left, right):
+        restores = [
+            controls
+            for controls in camera.controls_history
+            if controls.get("ExposureValue") == 1.0
+        ]
+        assert len(restores) == 3
 
 
 class StatusRecorder(StatusBoard):
@@ -1486,3 +1645,67 @@ def test_main_keeps_shooting_when_usb_is_unavailable(pair: CameraPair, tmp_path:
     assert code == EXIT_OK
     assert len(list((tmp_path / "captures").iterdir())) == 1
     assert aoa_link_threads() == []
+
+
+def statuses(written: list[bytes]) -> list[str]:
+    states: list[str] = []
+    for frame in FrameDecoder().feed(b"".join(written)):
+        if frame.kind == FrameKind.JSON:
+            message = json.loads(frame.payload)
+            if message["type"] == "status":
+                states.append(message["state"])
+    return states
+
+
+def test_main_switches_to_video_and_back_on_phone_requests_then_shoots_a_photo(
+    pair: CameraPair,
+    left: AutoCamera,
+    right: AutoCamera,
+    tmp_path: Path,
+    phone: Phone,
+):
+    root = tmp_path / "captures"
+
+    def switch(mode: str) -> None:
+        switched = len(statuses(phone.port.written)) + 2
+        phone.ask({"type": "set_mode", "mode": mode})
+        assert phone.port.wait_until(
+            lambda written: (
+                len(statuses(written)) >= switched and statuses(written)[-1] == "idle"
+            )
+        )
+
+    def talk() -> None:
+        phone.greet()
+        # Not sooner: previews come only once the cameras are ready to shoot.
+        assert phone.port.wait_until(
+            lambda written: ("PREVIEW", None) in aoa_answers(written)
+        )
+        switch("video")
+        switch("photo")
+        phone.shoot()
+        assert wait_for(lambda: len(saved(root)) == 1)
+        phone.shutdown()
+
+    code = main_with_phone(
+        phone,
+        talk,
+        ["--captures-dir", str(root)],
+        open_pair=OpenPairRecorder(pair),
+        shutdown=lambda: None,
+    )
+
+    assert code == EXIT_OK
+    assert phone.answers == ["mode", "mode", "ok", "ok"]
+    assert statuses(phone.port.written)[1:5] == [
+        "switching",
+        "idle",
+        "switching",
+        "idle",
+    ]
+    for camera in (left, right):
+        assert camera.started_modes == [
+            CaptureMode.PHOTO,
+            CaptureMode.VIDEO,
+            CaptureMode.PHOTO,
+        ]

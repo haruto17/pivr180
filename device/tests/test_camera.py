@@ -2,7 +2,13 @@ from pathlib import Path
 
 import pytest
 
-from pivr180_device.camera import Camera, CameraPair, Frame, FrameMetadata
+from pivr180_device.camera import (
+    Camera,
+    CameraPair,
+    CaptureMode,
+    Frame,
+    FrameMetadata,
+)
 from pivr180_device.camera.fake import FakeCamera, FakeFrame
 
 
@@ -186,8 +192,21 @@ def test_camera_pair_starts_and_stops_both_cameras():
     assert not left.started and not right.started
 
 
+def test_camera_pair_starts_both_cameras_in_photo_mode_unless_told_otherwise():
+    left = FakeCamera("left")
+    right = FakeCamera("right")
+    pair = CameraPair(left=left, right=right)
+
+    pair.start()
+    pair.stop()
+    pair.start(CaptureMode.VIDEO)
+
+    assert left.started_modes == [CaptureMode.PHOTO, CaptureMode.VIDEO]
+    assert right.started_modes == [CaptureMode.PHOTO, CaptureMode.VIDEO]
+
+
 class FailingStartCamera(FakeCamera):
-    def start(self) -> None:
+    def start(self, mode: CaptureMode = CaptureMode.PHOTO) -> None:
         raise RuntimeError("start failed")
 
 

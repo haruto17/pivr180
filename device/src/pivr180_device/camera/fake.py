@@ -5,7 +5,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from pivr180_device.camera.base import Controls, FrameMetadata
+from pivr180_device.camera.base import CaptureMode, Controls, FrameMetadata
 
 
 @dataclass
@@ -36,6 +36,7 @@ class FakeCamera:
         self.preview_color = preview_color
         self.previews = 0
         self.started = False
+        self.started_modes: list[CaptureMode] = []
         self.controls_history: list[Controls] = []
 
     @property
@@ -56,8 +57,9 @@ class FakeCamera:
     def push(self, *frames: FakeFrame) -> None:
         self._frames.extend(frames)
 
-    def start(self) -> None:
+    def start(self, mode: CaptureMode = CaptureMode.PHOTO) -> None:
         self.started = True
+        self.started_modes.append(mode)
 
     def stop(self) -> None:
         self.started = False

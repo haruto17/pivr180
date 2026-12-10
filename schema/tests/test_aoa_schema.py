@@ -471,6 +471,15 @@ INVALID_CASES = [
         DEVICE, "status_capturing", _set(3, "elapsed_s"), id="elapsed_while_capturing"
     ),
     pytest.param(
+        DEVICE, "status_switching", _set(3, "elapsed_s"), id="elapsed_while_switching"
+    ),
+    pytest.param(
+        DEVICE,
+        "status_switching",
+        _set("disk full", "error_message"),
+        id="error_message_while_switching",
+    ),
+    pytest.param(
         DEVICE, "status_error", _set(3, "elapsed_s"), id="elapsed_while_error"
     ),
     pytest.param(

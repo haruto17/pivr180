@@ -94,6 +94,46 @@ def test_an_error_carries_its_message_until_the_next_state(
         status_validator.validate(message)
 
 
+def test_switching_is_passed_on_over_the_capture_loop_s_states_until_it_ends(
+    root: Path, board: StatusBoard, status_validator: Draft202012Validator
+):
+    _, received = listen(board)
+
+    board.show(Status.CAPTURING)
+    board.switching(True)
+    make_capture(root, "20261126-031522-000")
+    board.saved("20261126-031522-000", sync_warning=False)
+    board.show(Status.IDLE)
+    board.switching(False)
+
+    assert [(m["state"], m["capture_count"]) for m in received] == [
+        ("capturing", 0),
+        ("switching", 0),
+        ("switching", 1),
+        ("idle", 1),
+    ]
+    for message in received:
+        status_validator.validate(message)
+
+
+def test_switching_hides_an_error_until_it_ends(
+    board: StatusBoard, status_validator: Draft202012Validator
+):
+    _, received = listen(board)
+
+    board.show(Status.ERROR, "capture failed: disk full")
+    board.switching(True)
+    board.switching(False)
+
+    assert [(m["state"], m.get("error_message")) for m in received] == [
+        ("error", "capture failed: disk full"),
+        ("switching", None),
+        ("error", "capture failed: disk full"),
+    ]
+    for message in received:
+        status_validator.validate(message)
+
+
 def test_an_error_without_a_message_still_says_something(
     board: StatusBoard, status_validator: Draft202012Validator
 ):
