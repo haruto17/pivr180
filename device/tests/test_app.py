@@ -1991,7 +1991,8 @@ def test_main_records_on_the_phone_s_shutters_in_video_mode(
     def talk() -> None:
         start_recording_from(phone)
         phone.ask({"type": "shutter"})
-        assert wait_for(lambda: stop_reasons(root) == ["user"])
+        # Not the files: idle comes only once the recording is saved, while
+        # the capture directory shows up before its meta.json is written.
         assert phone.port.wait_until(lambda written: statuses(written)[-1] == "idle")
         phone.shutdown()
 
@@ -2005,6 +2006,7 @@ def test_main_records_on_the_phone_s_shutters_in_video_mode(
 
     assert code == EXIT_OK
     assert phone.answers == ["mode", "ok", "ok", "ok"]
+    assert stop_reasons(root) == ["user"]
 
 
 @pytest.mark.usefixtures("any_free_space")
