@@ -1,5 +1,7 @@
 import json
 import logging
+import os
+import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -311,7 +313,20 @@ class Recorder:
 
 def _write_meta(directory: Path, meta: dict[str, object]) -> None:
     text = json.dumps(meta, indent=2, allow_nan=False) + "\n"
-    (directory / META_FILENAME).write_text(text, encoding="utf-8")
+    # Not written in place: the app's list and rsync to the Mac may read it
+    # while it is being written, and would see it empty or cut short.
+    descriptor, temporary = tempfile.mkstemp(
+        dir=directory, prefix=f".{META_FILENAME}.", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+            file.write(text)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, directory / META_FILENAME)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
 
 
 def _describe(error: BaseException) -> str:

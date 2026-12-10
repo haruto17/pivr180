@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
@@ -407,3 +408,52 @@ def test_timestamp_log_keeps_lines_whole_when_both_cameras_write_at_once():
         assert [int(row[1]) for row in rows] == list(range(1_000))
         assert [int(row[2]) for row in rows] == list(range(1_000))
     assert len(lines) == 2_000
+
+
+def test_meta_appears_only_once_it_is_written_whole(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+):
+    rig.script(LEFT_FRAMES, RIGHT_FRAMES)
+    recorder = rig.recorder()
+    seen_before_replace: list[bool] = []
+    replace = os.replace
+
+    def checking_replace(source: str, target: Path) -> None:
+        seen_before_replace.append(Path(target).exists())
+        assert json.loads(Path(source).read_text(encoding="utf-8"))["kind"] == "video"
+        replace(source, target)
+
+    monkeypatch.setattr("pivr180_device.recording.os.replace", checking_replace)
+    recorder.start()
+    directory = recorder.stop(StopReason.USER)
+
+    assert directory is not None
+    assert seen_before_replace == [False]
+    assert sorted(path.name for path in directory.iterdir()) == [
+        "left.mjpeg",
+        "meta.json",
+        "right.mjpeg",
+        "timestamps.csv",
+    ]
+
+
+def test_a_failed_meta_write_leaves_no_meta_and_is_shown_as_an_error(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+):
+    rig.script(LEFT_FRAMES, RIGHT_FRAMES)
+    recorder = rig.recorder()
+
+    def failing_replace(source: str, target: Path) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr("pivr180_device.recording.os.replace", failing_replace)
+    recorder.start()
+    directory = recorder.stop(StopReason.USER)
+
+    assert directory is not None
+    assert sorted(path.name for path in directory.iterdir()) == [
+        "left.mjpeg",
+        "right.mjpeg",
+        "timestamps.csv",
+    ]
+    assert rig.statuses[-1]["error_message"] == "recording failed: disk full"
