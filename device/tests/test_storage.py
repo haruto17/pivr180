@@ -474,3 +474,60 @@ def test_delete_capture_waits_until_the_capture_being_saved_is_done(tmp_path):
     assert not deleted_while_saving
     assert results == [None]
     assert not directory.exists()
+
+
+def test_new_recording_reserves_a_capture_directory(tmp_path):
+    storage = CaptureStorage(root=tmp_path, clock=fixed_clock())
+
+    with storage.new_recording() as directory:
+        assert directory == tmp_path / "20261107-123456-000"
+        assert directory.is_dir()
+
+    assert storage.list_captures() == [directory]
+
+
+def test_new_recording_keeps_what_was_written_when_the_block_raises(tmp_path):
+    storage = CaptureStorage(root=tmp_path, clock=fixed_clock())
+
+    with (
+        pytest.raises(RuntimeError, match="boom"),
+        storage.new_recording() as directory,
+    ):
+        (directory / "left.mjpeg").write_bytes(b"frame")
+        raise RuntimeError("boom")
+
+    assert (directory / "left.mjpeg").read_bytes() == b"frame"
+    assert storage.list_captures() == [directory]
+
+
+def test_recording_under_way_is_hidden_from_listing_finding_and_deleting(tmp_path):
+    storage = CaptureStorage(root=tmp_path, clock=fixed_clock())
+    with storage.new_capture() as saved:
+        pass
+
+    with storage.new_recording() as directory:
+        assert storage.list_captures() == [saved]
+        with pytest.raises(CaptureNotFoundError):
+            storage.find_capture(directory.name)
+        with pytest.raises(CaptureNotFoundError):
+            storage.delete_capture(directory.name)
+
+    assert directory.is_dir()
+    assert storage.list_captures() == [directory, saved]
+
+
+def test_listing_and_deleting_do_not_wait_for_a_recording(tmp_path):
+    storage = CaptureStorage(root=tmp_path, clock=fixed_clock())
+    with storage.new_capture() as saved:
+        pass
+
+    with storage.new_recording():
+        done = threading.Event()
+
+        def delete() -> None:
+            storage.delete_capture(saved.name)
+            done.set()
+
+        threading.Thread(target=delete).start()
+
+        assert done.wait(5.0)

@@ -45,10 +45,25 @@ class CaptureStorage:
         # Not per-directory: listing and deleting only need to skip the one
         # capture being written, and saves already happen one at a time.
         self._lock = threading.Lock()
+        self._recording: Path | None = None
 
     @property
     def root(self) -> Path:
         return self._root
+
+    @contextmanager
+    def new_recording(self) -> Iterator[Path]:
+        # Not holding the lock while yielding: a recording lasts minutes, and
+        # listing and deleting must go on meanwhile.
+        # Not removed on failure: a recording keeps what was written before it.
+        with self._lock:
+            directory = self._reserve_directory()
+            self._recording = directory
+        try:
+            yield directory
+        finally:
+            with self._lock:
+                self._recording = None
 
     @contextmanager
     def new_capture(self) -> Iterator[Path]:
@@ -75,7 +90,9 @@ class CaptureStorage:
             directories = [
                 entry
                 for entry in entries
-                if CAPTURE_ID_PATTERN.fullmatch(entry.name) and entry.is_dir()
+                if CAPTURE_ID_PATTERN.fullmatch(entry.name)
+                and entry != self._recording
+                and entry.is_dir()
             ]
         return sorted(directories, key=lambda directory: directory.name, reverse=True)
 
@@ -83,7 +100,7 @@ class CaptureStorage:
         if not CAPTURE_ID_PATTERN.fullmatch(capture_id):
             raise CaptureNotFoundError(f"invalid capture id: {capture_id!r}")
         directory = self._root / capture_id
-        if not directory.is_dir():
+        if directory == self._recording or not directory.is_dir():
             raise CaptureNotFoundError(f"no capture {capture_id} under {self._root}")
         return directory
 
