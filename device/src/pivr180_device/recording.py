@@ -187,29 +187,60 @@ class Recorder:
         active = self._active
         if active is None:
             return None
-        self._active = None
+        duration_ns = self._monotonic_ns() - active.started_ns
+        failures: list[BaseException] = []
+        outcome = [reason]
+
+        def attempt(step: Callable[[], object], message: str, *args: object) -> None:
+            try:
+                step()
+            except Exception as error:
+                logger.exception(message, *args)
+                failures.append(error)
+
+        def save() -> None:
+            with active.lock:
+                if active.error is not None:
+                    failures.insert(0, active.error)
+            if failures:
+                outcome[0] = StopReason.ERROR
+            attempt(
+                lambda: self._save(active, duration_ns, outcome[0]),
+                "failed to save the meta of %s",
+                active.directory,
+            )
+
+        # Not one step after another: each step must run even when an earlier
+        # one is interrupted (Ctrl+C), so that the files are closed, meta.json
+        # is written and the cameras go back to the preview before it goes on.
+        with ExitStack() as steps:
+            steps.callback(self._forget, active)
+            steps.callback(lambda: self._report(active.directory, outcome[0], failures))
+            steps.callback(active.held.close)
+            steps.callback(save)
+            steps.callback(
+                attempt,
+                active.files.close,
+                "failed to close the files of %s",
+                active.directory,
+            )
+            for camera in reversed(active.recording):
+                steps.callback(
+                    attempt,
+                    camera.stop_recording,
+                    "camera %s failed to stop recording",
+                    camera.camera_id,
+                )
+            steps.callback(self._stop_watch, active)
+        return active.directory
+
+    def _stop_watch(self, active: _Active) -> None:
         active.stopping.set()
         active.wake.set()
         if active.watch is not None:
             active.watch.join()
-        duration_ns = self._monotonic_ns() - active.started_ns
-        failures: list[BaseException] = []
-        for camera in active.recording:
-            try:
-                camera.stop_recording()
-            except Exception as error:
-                logger.exception("camera %s failed to stop recording", camera.camera_id)
-                failures.append(error)
-        try:
-            active.files.close()
-        except Exception as error:
-            logger.exception("failed to close the files of %s", active.directory)
-            failures.append(error)
-        with active.lock:
-            if active.error is not None:
-                failures.insert(0, active.error)
-        if failures:
-            reason = StopReason.ERROR
+
+    def _save(self, active: _Active, duration_ns: int, reason: StopReason) -> None:
         log = active.log
         recorded = RecordedVideo(
             started_at=active.started_at,
@@ -219,13 +250,9 @@ class Recorder:
             right_timestamps_ns=[] if log is None else log.timestamps(RIGHT),
             exposure=active.exposure,
         )
-        try:
-            _write_meta(
-                active.directory, build_video_meta(self._pair, VIDEO_FORMAT, recorded)
-            )
-        except Exception as error:
-            logger.exception("failed to save the meta of %s", active.directory)
-            failures.append(error)
+        _write_meta(
+            active.directory, build_video_meta(self._pair, VIDEO_FORMAT, recorded)
+        )
         logger.info(
             "saved %s (%s): %d left and %d right frames",
             active.directory,
@@ -233,11 +260,10 @@ class Recorder:
             len(recorded.left_timestamps_ns),
             len(recorded.right_timestamps_ns),
         )
-        try:
-            active.held.close()
-        finally:
-            self._report(active.directory, reason, failures)
-        return active.directory
+
+    def _forget(self, active: _Active) -> None:
+        if self._active is active:
+            self._active = None
 
     def _begin(self, active: _Active) -> None:
         directory = active.directory

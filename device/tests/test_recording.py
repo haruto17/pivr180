@@ -457,3 +457,44 @@ def test_a_failed_meta_write_leaves_no_meta_and_is_shown_as_an_error(
         "timestamps.csv",
     ]
     assert rig.statuses[-1]["error_message"] == "recording failed: disk full"
+
+
+def test_an_interrupted_stop_still_saves_the_recording_and_resumes_the_preview(
+    rig: Rig, meta_validator
+):
+    rig.script(LEFT_FRAMES, RIGHT_FRAMES)
+    recorder = rig.recorder()
+    recorder.start()
+
+    def interrupted() -> None:
+        raise KeyboardInterrupt
+
+    rig.left.stop_recording = interrupted  # type: ignore[method-assign]
+
+    with pytest.raises(KeyboardInterrupt):
+        recorder.stop(StopReason.USER)
+
+    assert rig.right.recordings_stopped == 1
+    [directory] = rig.storage.list_captures()
+    meta = read_meta(directory)
+    meta_validator.validate(meta)
+    assert meta["recording"]["stop_reason"] == "user"
+    assert meta["cameras"]["left"]["frame_count"] == 2
+    assert not recorder.active
+    assert not rig.modes.is_recording
+    assert rig.exposure.locked_settings is None
+    assert rig.left.controls["AeEnable"] is True
+    assert rig.statuses[-1]["state"] == "idle"
+
+
+def test_leaving_on_ctrl_c_saves_the_recording_as_the_user_s(rig: Rig):
+    rig.script(LEFT_FRAMES, RIGHT_FRAMES)
+
+    with pytest.raises(KeyboardInterrupt), rig.recorder() as recorder:
+        recorder.start()
+        raise KeyboardInterrupt
+
+    [directory] = rig.storage.list_captures()
+    assert read_meta(directory)["recording"]["stop_reason"] == "user"
+    assert not rig.left.recording
+    assert not rig.right.recording
