@@ -17,6 +17,7 @@ UNKNOWN_ERROR = "an error occurred; see the Pi log"
 class Status(StrEnum):
     IDLE = "idle"
     CAPTURING = "capturing"
+    RECORDING = "recording"
     SWITCHING = "switching"
     ERROR = "error"
 
@@ -53,6 +54,7 @@ class StatusBoard:
         self._listeners: list[StatusListener] = []
         self._state = Status.IDLE
         self._error_message: str | None = None
+        self._elapsed_s = 0
         self._switching = False
         self._last_capture: LastCapture | None = None
         self._capture_count = 0
@@ -65,6 +67,17 @@ class StatusBoard:
             self._error_message = (
                 (error_message or UNKNOWN_ERROR) if status == Status.ERROR else None
             )
+            self._elapsed_s = 0
+            self._publish()
+
+    def recording(self, elapsed_s: int) -> None:
+        with self._lock:
+            self._state = Status.RECORDING
+            self._error_message = None
+            self._elapsed_s = elapsed_s
+            # Not left to saves alone: the recording fills the disk as it goes,
+            # and the app shows the space left while recording.
+            self._measure()
             self._publish()
 
     def switching(self, active: bool) -> None:
@@ -134,6 +147,8 @@ class StatusBoard:
             message = {"type": "status", "state": str(self._state)}
             if self._error_message is not None:
                 message["error_message"] = self._error_message
+            if self._state == Status.RECORDING:
+                message["elapsed_s"] = self._elapsed_s
         message["capture_count"] = self._capture_count
         message["free_bytes"] = self._free_bytes
         message["last_capture"] = (
