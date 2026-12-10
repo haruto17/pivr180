@@ -1,3 +1,4 @@
+use crate::captures::is_video_capture;
 use serde::Serialize;
 use std::ffi::OsString;
 use std::fs;
@@ -41,11 +42,14 @@ pub fn rsync_args(source: &str, dest: &Path) -> Vec<OsString> {
     // No --delete: captures already removed from the Pi must stay on the Mac.
     // No --remove-source-files: it removes each transferred file, so a capture still being written on the Pi could lose its files; removal is done per verified capture instead.
     // Not --itemize-changes: each line would carry a change-code prefix to strip, while --out-format=%n prints bare paths on both openrsync and GNU rsync.
+    // Not excluding whole video folders: rsync cannot pick folders by the kind in meta.json, so only the video files are left out and their meta.json still arrives.
     vec![
         "-a".into(),
         "-e".into(),
         "ssh -o BatchMode=yes -o ConnectTimeout=10".into(),
         "--out-format=%n".into(),
+        "--exclude=*.mjpeg".into(),
+        "--exclude=timestamps.csv".into(),
         source.into(),
         dest,
     ]
@@ -139,7 +143,10 @@ fn run_import(
     dest: &Path,
     delete_after_import: bool,
 ) -> Result<ImportResult, String> {
-    let imported = run_rsync(source, dest)?;
+    let imported = run_rsync(source, dest)?
+        .into_iter()
+        .filter(|name| !is_video_capture(&dest.join(name)))
+        .collect();
     let mut result = ImportResult {
         imported,
         removed: Vec::new(),
@@ -258,6 +265,8 @@ mod tests {
                 "-e",
                 "ssh -o BatchMode=yes -o ConnectTimeout=10",
                 "--out-format=%n",
+                "--exclude=*.mjpeg",
+                "--exclude=timestamps.csv",
                 "pivr180.local:/data/captures/",
                 "/Users/me/Pictures/pivr180/captures/",
             ]
@@ -362,6 +371,21 @@ mod tests {
                 name.to_string()
             };
             fs::write(capture.join(file), content).unwrap();
+        }
+    }
+
+    fn write_video(dir: &Path, name: &str, meta: bool) {
+        let capture = dir.join(name);
+        fs::create_dir_all(&capture).unwrap();
+        for file in ["left.mjpeg", "right.mjpeg", "timestamps.csv"] {
+            fs::write(capture.join(file), name).unwrap();
+        }
+        if meta {
+            fs::write(
+                capture.join(META_FILE),
+                "{\n  \"schema_version\": 2,\n  \"kind\": \"video\"\n}\n",
+            )
+            .unwrap();
         }
     }
 
@@ -566,6 +590,56 @@ mod tests {
         ] {
             assert!(source.join(kept).join("left.jpg").is_file(), "{kept}");
         }
+    }
+
+    #[test]
+    fn import_skips_video_captures_and_never_removes_them_from_source() {
+        let dir = tempdir().unwrap();
+        let source = dir.path().join("pi").join("captures");
+        let dest = dir.path().join("library").join("captures");
+        write_capture(
+            &source,
+            "20260101-000000-001",
+            &["left.jpg", "right.jpg", "meta.json"],
+        );
+        write_video(&source, "20260101-000000-002", true);
+        write_video(&source, "20260101-000000-003", false);
+
+        let result = run_import(source.to_str().unwrap(), &dest, true).unwrap();
+
+        assert_eq!(
+            result,
+            ImportResult {
+                imported: names(&["20260101-000000-001"]),
+                removed: names(&["20260101-000000-001"]),
+                remove_error: None,
+            }
+        );
+        for video in ["20260101-000000-002", "20260101-000000-003"] {
+            for file in ["left.mjpeg", "right.mjpeg", "timestamps.csv"] {
+                assert!(source.join(video).join(file).is_file(), "{video}/{file}");
+                assert!(!dest.join(video).join(file).exists(), "{video}/{file}");
+            }
+        }
+        assert!(source.join("20260101-000000-002").join(META_FILE).is_file());
+    }
+
+    #[test]
+    fn import_reports_v2_photos_as_imported() {
+        let dir = tempdir().unwrap();
+        let source = dir.path().join("pi").join("captures");
+        let dest = dir.path().join("library").join("captures");
+        write_capture(&source, "20260101-000000-001", &["left.jpg", "right.jpg"]);
+        fs::write(
+            source.join("20260101-000000-001").join(META_FILE),
+            "{\n  \"schema_version\": 2,\n  \"kind\": \"photo\"\n}\n",
+        )
+        .unwrap();
+
+        let result = run_import(source.to_str().unwrap(), &dest, true).unwrap();
+
+        assert_eq!(result.imported, names(&["20260101-000000-001"]));
+        assert_eq!(result.removed, names(&["20260101-000000-001"]));
     }
 
     #[test]
