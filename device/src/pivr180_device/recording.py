@@ -9,7 +9,8 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from functools import partial
 from pathlib import Path
-from typing import TextIO
+from types import TracebackType
+from typing import Self, TextIO
 
 from pivr180_device.camera.base import Camera, CameraPair
 from pivr180_device.camera.picamera2 import VIDEO_FRAME_RATE, VIDEO_SIZE
@@ -130,6 +131,19 @@ class Recorder:
     @property
     def active(self) -> bool:
         return self._active is not None
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        # Not error on every exception: Ctrl+C is the user stopping the program.
+        failed = exc_type is not None and issubclass(exc_type, Exception)
+        self.stop(StopReason.ERROR if failed else StopReason.USER)
 
     def start(self) -> None:
         if self._active is not None:

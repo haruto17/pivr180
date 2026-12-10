@@ -23,9 +23,15 @@ from pivr180_device.exposure import ExposurePreview, ExposureSettings, ExposureS
 from pivr180_device.mode import MODE_SWITCH, ModeControl, ModeSwitch
 from pivr180_device.power import power_off
 from pivr180_device.preview import PreviewFrames
+from pivr180_device.recording import (
+    NotEnoughSpaceError,
+    Recorder,
+    RecordingStop,
+    StopReason,
+)
 from pivr180_device.shutdown import ShutdownRequest
 from pivr180_device.slot import CameraSlot, LiveCameras
-from pivr180_device.status import Status, StatusBoard
+from pivr180_device.status import Status, StatusBoard, free_bytes
 from pivr180_device.storage import DEFAULT_CAPTURE_ROOT, CaptureStorage
 from pivr180_device.sync import SyncedPair, capture_synced_pair
 
@@ -74,11 +80,16 @@ def run(
     board: StatusBoard | None = None,
     settings: CameraSettingsControl | None = None,
     modes: ModeControl | None = None,
+    stop_recording: Callable[[StopReason], None] | None = None,
+    *,
+    measure_free_bytes: Callable[[Path], int] = free_bytes,
 ) -> None:
     if slot is None:
         slot = CameraSlot()
     if modes is None:
         modes = ModeControl(lambda: None)
+    if stop_recording is None:
+        stop_recording = _ignore_stop
     pending = iter(triggers)
 
     def report(status: Status, error_message: str | None = None) -> None:
@@ -98,7 +109,22 @@ def run(
             pair.right.capture_metadata()
             exposure = ExposureSync(pair)
             preview = ExposurePreview(exposure, on_error=preview_failed)
-            with preview, slot.attach(LiveCameras(pair=pair, exposure=exposure)):
+            recorder = Recorder(
+                pair,
+                exposure,
+                storage,
+                modes,
+                stop_recording,
+                board,
+                measure_free_bytes=measure_free_bytes,
+            )
+            # Not stopped after the cameras are taken back or the preview ends:
+            # a recording under way is saved first, whatever ends the loop.
+            with (
+                preview,
+                slot.attach(LiveCameras(pair=pair, exposure=exposure)),
+                recorder,
+            ):
                 if settings is not None:
                     settings.restore()
                 logger.info("ready to shoot")
@@ -116,13 +142,32 @@ def run(
                             return requested
                         modes.switched(mode)
                         continue
+                    if isinstance(trigger, RecordingStop):
+                        recorder.stop(trigger.reason)
+                        continue
+                    if recorder.active:
+                        recorder.stop(StopReason.USER)
+                        continue
                     # Not shooting on: the preview thread dies only on a camera
                     # error, and leaving the block makes stop() raise it instead
                     # of hiding it.
                     if not preview.running:
                         break
-                    if mode != CaptureMode.PHOTO:
-                        logger.warning("not shooting a photo in %s mode", mode)
+                    if mode == CaptureMode.VIDEO:
+                        try:
+                            recorder.start()
+                        except NotEnoughSpaceError as error:
+                            logger.warning("not recording: %s", error)
+                            report(Status.ERROR, str(error))
+                        except Exception as error:
+                            # Not continuing while still locked: as after a
+                            # failed shot, left AE/AWB and the copy would not run.
+                            if exposure.locked_settings is not None:
+                                raise
+                            logger.exception("recording failed; back to preview")
+                            report(
+                                Status.ERROR, f"recording failed: {_describe(error)}"
+                            )
                         continue
                     report(Status.CAPTURING)
                     try:
@@ -160,6 +205,10 @@ def run(
     next_mode: CaptureMode | None = modes.mode
     while next_mode is not None:
         next_mode = run_in(next_mode)
+
+
+def _ignore_stop(reason: StopReason) -> None:
+    pass
 
 
 def _describe(error: BaseException | None) -> str:
@@ -224,6 +273,10 @@ def main(
     shutdown_request = ShutdownRequest()
     board = StatusBoard(storage)
     modes = ModeControl(lambda: shutdown_request.trigger(MODE_SWITCH), board)
+
+    def stop_recording(reason: StopReason) -> None:
+        shutdown_request.trigger(RecordingStop(reason))
+
     aoa_services = AoaServices(
         slot=slot,
         storage=storage,
@@ -254,6 +307,7 @@ def main(
                     board,
                     camera_settings,
                     modes,
+                    stop_recording,
                 )
     except KeyboardInterrupt:
         logger.info("interrupted; cameras released")
