@@ -1,7 +1,9 @@
+import errno
 import io
 import itertools
 import json
 import logging
+import queue
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -34,6 +36,7 @@ from pivr180_device.camera.fake import FakeCamera, FakeFrame
 from pivr180_device.camera_settings import CameraSettingsControl, SettingsFile
 from pivr180_device.exposure import ExposureSync
 from pivr180_device.mode import MODE_SWITCH, ModeControl
+from pivr180_device.recording import RecordingStop, StopReason
 from pivr180_device.shutdown import ShutdownRequest
 from pivr180_device.slot import CameraSlot
 from pivr180_device.status import Status, StatusBoard
@@ -53,6 +56,7 @@ LOCKED = {
     "ColourGains": (1.8, 1.4),
 }
 FRAME_INTERVAL_NS = 1_000
+PLENTY = 50_000_000_000
 CAPTURE_TIME = datetime(2026, 11, 7, 12, 34, 56, tzinfo=UTC)
 
 
@@ -702,29 +706,265 @@ def test_shows_switching_until_the_cameras_are_ready_in_the_new_mode(
     assert not modes.switching
 
 
-def test_takes_no_photo_in_video_mode_and_shoots_again_after_switching_back(
-    pair: CameraPair, storage: CaptureStorage
+def test_records_in_video_mode_and_shoots_a_photo_again_after_switching_back(
+    pair: CameraPair, left: AutoCamera, storage: CaptureStorage
 ):
     board = StatusRecorder(storage)
     modes = ModeControl(lambda: None, board)
+    left.recording_frames = [(b"\xff\xd8video\xff\xd9", 1_000)]
 
     run(
         pair,
         storage,
-        switches(modes, CaptureMode.VIDEO, None, CaptureMode.PHOTO, None),
+        switches(modes, CaptureMode.VIDEO, None, None, CaptureMode.PHOTO, None),
         board=board,
         modes=modes,
+        measure_free_bytes=lambda path: PLENTY,
     )
 
     assert board.statuses == [
         Status.IDLE,
         Status.IDLE,
         Status.IDLE,
+        Status.IDLE,
         Status.CAPTURING,
         Status.IDLE,
     ]
+    video, photo = captures(storage)
+    assert (video / "left.mjpeg").read_bytes() == b"\xff\xd8video\xff\xd9"
+    assert read_meta(video)["recording"]["stop_reason"] == "user"
+    assert (photo / "left.jpg").read_bytes() == b"left-jpeg"
+
+
+def video_triggers(modes: ModeControl, *steps: object) -> Iterator[object]:
+    modes.request(CaptureMode.VIDEO)
+    yield MODE_SWITCH
+    for step in steps:
+        if isinstance(step, BaseException):
+            raise step
+        yield step
+
+
+def read_meta(directory: Path) -> dict[str, Any]:
+    return json.loads((directory / "meta.json").read_text(encoding="utf-8"))
+
+
+def test_shutter_in_video_mode_starts_a_recording_and_the_next_one_stops_it(
+    pair: CameraPair,
+    left: AutoCamera,
+    right: AutoCamera,
+    storage: CaptureStorage,
+    meta_validator,
+):
+    board = StatusBoard(storage, measure_free_bytes=lambda path: PLENTY)
+    modes = ModeControl(lambda: None, board)
+    messages: list[dict[str, Any]] = []
+    board.subscribe(messages.append)
+    during: list[tuple[bool, bool, bool]] = []
+
+    def steps() -> Iterator[object]:
+        yield from video_triggers(modes, None)
+        during.append((left.recording, right.recording, modes.is_recording))
+        yield None
+
+    run(
+        pair,
+        storage,
+        steps(),
+        board=board,
+        modes=modes,
+        measure_free_bytes=lambda path: PLENTY,
+    )
+
+    assert during == [(True, True, True)]
+    assert not left.recording
+    assert not right.recording
+    assert left.recording_controls == [LOCKED]
+    assert right.recording_controls == [LOCKED]
     [directory] = captures(storage)
-    assert (directory / "left.jpg").read_bytes() == b"left-jpeg"
+    meta = read_meta(directory)
+    meta_validator.validate(meta)
+    assert meta["recording"]["stop_reason"] == "user"
+    states = [(m["state"], m.get("elapsed_s")) for m in messages]
+    assert ("recording", 0) in states
+    assert states[-1] == ("idle", None)
+    assert messages[-1]["last_capture"] == {
+        "id": directory.name,
+        "sync_warning": False,
+    }
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [StopReason.LOW_SPACE, StopReason.DISCONNECTED, StopReason.ERROR],
+)
+def test_a_stop_request_ends_the_recording_with_its_reason(
+    pair: CameraPair, storage: CaptureStorage, reason: StopReason
+):
+    modes = ModeControl(lambda: None)
+
+    run(
+        pair,
+        storage,
+        video_triggers(modes, None, RecordingStop(reason)),
+        modes=modes,
+        measure_free_bytes=lambda path: PLENTY,
+    )
+
+    [directory] = captures(storage)
+    assert read_meta(directory)["recording"]["stop_reason"] == str(reason)
+
+
+def test_a_stop_request_without_a_recording_is_ignored(
+    pair: CameraPair, storage: CaptureStorage
+):
+    modes = ModeControl(lambda: None)
+
+    run(
+        pair,
+        storage,
+        video_triggers(modes, RecordingStop(StopReason.DISCONNECTED), None),
+        modes=modes,
+        measure_free_bytes=lambda path: PLENTY,
+    )
+
+    [directory] = captures(storage)
+    assert read_meta(directory)["recording"]["stop_reason"] == "user"
+
+
+def test_a_recording_under_way_is_saved_as_the_user_s_when_the_triggers_end(
+    pair: CameraPair, left: AutoCamera, storage: CaptureStorage
+):
+    modes = ModeControl(lambda: None)
+    stopped_before_cameras: list[bool] = []
+    stop = left.stop
+
+    def recording_stop() -> None:
+        stopped_before_cameras.append(not left.recording)
+        stop()
+
+    left.stop = recording_stop  # type: ignore[method-assign]
+
+    run(
+        pair,
+        storage,
+        video_triggers(modes, None),
+        modes=modes,
+        measure_free_bytes=lambda path: PLENTY,
+    )
+
+    assert stopped_before_cameras == [True, True]
+    [directory] = captures(storage)
+    assert read_meta(directory)["recording"]["stop_reason"] == "user"
+    assert not modes.is_recording
+
+
+def test_a_recording_under_way_is_saved_as_an_error_when_the_loop_fails(
+    pair: CameraPair, storage: CaptureStorage
+):
+    modes = ModeControl(lambda: None)
+
+    with pytest.raises(RuntimeError, match="trigger source broke"):
+        run(
+            pair,
+            storage,
+            video_triggers(modes, None, RuntimeError("trigger source broke")),
+            modes=modes,
+            measure_free_bytes=lambda path: PLENTY,
+        )
+
+    [directory] = captures(storage)
+    assert read_meta(directory)["recording"]["stop_reason"] == "error"
+
+
+def test_does_not_record_with_less_than_5_gb_free_and_shows_why(
+    pair: CameraPair, left: AutoCamera, storage: CaptureStorage
+):
+    board = StatusRecorder(storage)
+    modes = ModeControl(lambda: None, board)
+    messages: list[dict[str, Any]] = []
+    board.subscribe(messages.append)
+
+    run(
+        pair,
+        storage,
+        video_triggers(modes, None),
+        board=board,
+        modes=modes,
+        measure_free_bytes=lambda path: 4_999_999_999,
+    )
+
+    assert captures(storage) == []
+    assert left.recording_controls == []
+    assert messages[-1]["state"] == "error"
+    assert "less than 5 GB" in messages[-1]["error_message"]
+
+
+def test_a_recording_that_fails_to_start_is_shown_and_the_next_shutter_records(
+    pair: CameraPair, right: AutoCamera, storage: CaptureStorage
+):
+    board = StatusRecorder(storage)
+    modes = ModeControl(lambda: None, board)
+    messages: list[dict[str, Any]] = []
+    board.subscribe(messages.append)
+    right.start_recording_error = RuntimeError("no encoder")
+
+    def steps() -> Iterator[object]:
+        yield from video_triggers(modes, None)
+        errors.append(messages[-1].get("error_message"))
+        right.start_recording_error = None
+        yield None
+        yield None
+
+    errors: list[str | None] = []
+    run(
+        pair,
+        storage,
+        steps(),
+        board=board,
+        modes=modes,
+        measure_free_bytes=lambda path: PLENTY,
+    )
+
+    assert errors == ["recording failed: no encoder"]
+    failed, recorded = captures(storage)
+    assert read_meta(failed)["recording"]["stop_reason"] == "error"
+    assert read_meta(recorded)["recording"]["stop_reason"] == "user"
+
+
+def test_a_recording_error_stops_the_recording_through_the_triggers(
+    pair: CameraPair, left: AutoCamera, storage: CaptureStorage
+):
+    board = StatusBoard(storage, measure_free_bytes=lambda path: PLENTY)
+    modes = ModeControl(lambda: None, board)
+    messages: list[dict[str, Any]] = []
+    board.subscribe(messages.append)
+    left.recording_error = OSError("disk write failed")
+    events: queue.Queue[object] = queue.Queue()
+    end = object()
+
+    def steps() -> Iterator[object]:
+        yield from video_triggers(modes, None)
+        yield from iter(events.get, end)
+
+    def stop_recording(reason: StopReason) -> None:
+        events.put(RecordingStop(reason))
+        events.put(end)
+
+    run(
+        pair,
+        storage,
+        steps(),
+        board=board,
+        modes=modes,
+        stop_recording=stop_recording,
+        measure_free_bytes=lambda path: PLENTY,
+    )
+
+    [directory] = captures(storage)
+    assert read_meta(directory)["recording"]["stop_reason"] == "error"
+    assert messages[-1]["state"] == "error"
+    assert messages[-1]["error_message"] == "recording failed: disk write failed"
 
 
 def test_restores_the_saved_settings_after_each_switch(
@@ -1709,3 +1949,116 @@ def test_main_switches_to_video_and_back_on_phone_requests_then_shoots_a_photo(
             CaptureMode.VIDEO,
             CaptureMode.PHOTO,
         ]
+
+
+@pytest.fixture
+def any_free_space(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Not the disk's real free space: the tests must not depend on the host.
+    monkeypatch.setattr("pivr180_device.recording.MIN_FREE_BYTES", 0)
+
+
+def start_recording_from(phone: Phone) -> None:
+    phone.greet()
+    # Not sooner: previews come only once the cameras are ready to shoot.
+    assert phone.port.wait_until(
+        lambda written: ("PREVIEW", None) in aoa_answers(written)
+    )
+    switched = len(statuses(phone.port.written)) + 2
+    phone.ask({"type": "set_mode", "mode": "video"})
+    assert phone.port.wait_until(
+        lambda written: (
+            len(statuses(written)) >= switched and statuses(written)[-1] == "idle"
+        )
+    )
+    phone.ask({"type": "shutter"})
+    assert phone.port.wait_until(lambda written: "recording" in statuses(written))
+
+
+def stop_reasons(root: Path) -> list[str]:
+    return [
+        read_meta(directory)["recording"]["stop_reason"]
+        for directory in saved(root)
+        if (directory / "meta.json").exists()
+    ]
+
+
+@pytest.mark.usefixtures("any_free_space")
+def test_main_records_on_the_phone_s_shutters_in_video_mode(
+    pair: CameraPair, tmp_path: Path, phone: Phone
+):
+    root = tmp_path / "captures"
+
+    def talk() -> None:
+        start_recording_from(phone)
+        phone.ask({"type": "shutter"})
+        # Not the files: idle comes only once the recording is saved, while
+        # the capture directory shows up before its meta.json is written.
+        assert phone.port.wait_until(lambda written: statuses(written)[-1] == "idle")
+        phone.shutdown()
+
+    code = main_with_phone(
+        phone,
+        talk,
+        ["--captures-dir", str(root)],
+        open_pair=OpenPairRecorder(pair),
+        shutdown=lambda: None,
+    )
+
+    assert code == EXIT_OK
+    assert phone.answers == ["mode", "ok", "ok", "ok"]
+    assert stop_reasons(root) == ["user"]
+
+
+@pytest.mark.usefixtures("any_free_space")
+def test_main_saves_the_recording_under_way_then_powers_off_on_a_phone_request(
+    pair: CameraPair,
+    left: AutoCamera,
+    right: AutoCamera,
+    tmp_path: Path,
+    phone: Phone,
+):
+    open_pair = OpenPairRecorder(pair)
+    root = tmp_path / "captures"
+    shutdown = ShutdownRecorder(
+        lambda: open_pair.closed,
+        lambda: left.recording or right.recording,
+        lambda: stop_reasons(root),
+    )
+
+    def talk() -> None:
+        start_recording_from(phone)
+        phone.shutdown()
+
+    code = main_with_phone(
+        phone,
+        talk,
+        ["--captures-dir", str(root)],
+        open_pair=open_pair,
+        shutdown=shutdown,
+    )
+
+    assert code == EXIT_OK
+    assert shutdown.calls == [(True, False, ["user"])]
+
+
+@pytest.mark.usefixtures("any_free_space")
+def test_main_stops_the_recording_when_the_phone_is_unplugged(
+    pair: CameraPair, tmp_path: Path, phone: Phone
+):
+    root = tmp_path / "captures"
+
+    def talk() -> None:
+        start_recording_from(phone)
+        phone.port.write_error = OSError(errno.ENODEV, "No such device")
+        assert wait_for(lambda: stop_reasons(root) == ["disconnected"])
+
+    code = main_with_phone(
+        phone,
+        talk,
+        ["--captures-dir", str(root)],
+        open_pair=OpenPairRecorder(pair),
+        shutdown=lambda: None,
+    )
+
+    assert code == EXIT_OK
+    assert stop_reasons(root) == ["disconnected"]

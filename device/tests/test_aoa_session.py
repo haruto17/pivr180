@@ -199,6 +199,7 @@ class Rig:
     shutters: list[None] = field(default_factory=list)
     switches: list[None] = field(default_factory=list)
     shutdowns: list[None] = field(default_factory=list)
+    disconnects: list[None] = field(default_factory=list)
     sessions: list[AoaSession] = field(default_factory=list)
 
     def open(
@@ -290,6 +291,7 @@ def rig(tmp_path: Path) -> Iterator[Rig]:
         shutter=lambda: rig.shutters.append(None),
         request_shutdown=lambda: rig.shutdowns.append(None),
         modes=rig.modes,
+        disconnected=lambda: rig.disconnects.append(None),
         software_version="0.1.0",
     )
     with slot.attach(LiveCameras(pair=pair, exposure=exposure)):
@@ -478,9 +480,7 @@ def test_shutter_is_refused_while_switching(
     assert rig.shutters == []
 
 
-def test_shutter_takes_no_photo_in_video_mode(
-    rig: Rig, device_message: Draft202012Validator
-):
+def test_shutter_in_video_mode_is_passed_on_to_start_or_stop_a_recording(rig: Rig):
     session = rig.open()
     rig.handshake(session)
     session.on_frame(json_frame(example("set_mode_video")))
@@ -488,12 +488,73 @@ def test_shutter_takes_no_photo_in_video_mode(
     rig.modes.switched(CaptureMode.VIDEO)
 
     session.on_frame(json_frame(example("shutter")))
-    error = json.loads(rig.wait_for_answer("error", 2).payload)
+    rig.wait_for_answer("ok", 2)
+    with rig.modes.recording():
+        session.on_frame(json_frame({"type": "shutter", "id": 7}))
+        rig.wait_for_answer("ok", 7)
 
-    assert error["code"] == "invalid_message"
-    assert error["message"] == "recording is not available yet"
+    assert rig.shutters == [None, None]
+
+
+@pytest.mark.parametrize("name", ["delete_capture", "set_settings"])
+def test_changes_are_refused_while_recording(
+    rig: Rig, device_message: Draft202012Validator, name: str
+):
+    session = rig.open()
+    rig.handshake(session)
+    request = example(name)
+    before = rig.left.controls_history.copy()
+
+    with rig.modes.recording():
+        session.on_frame(json_frame(request))
+        error = json.loads(rig.wait_for_answer("error", request["id"]).payload)
+
+    assert error["code"] == "recording_in_progress"
     device_message.validate(error)
-    assert rig.shutters == []
+    assert (rig.storage.root / DELETED_CAPTURE).is_dir()
+    assert rig.left.controls_history == before
+
+
+def test_closing_tells_that_the_phone_is_gone(rig: Rig):
+    session = rig.open()
+    rig.handshake(session)
+
+    session.on_close()
+
+    assert rig.disconnects == [None]
+
+
+class BlockedSettings:
+    def __init__(self, settings: CameraSettingsControl) -> None:
+        self.current = settings.current
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def apply(self, settings: CameraSettings) -> CameraSettings:
+        self.entered.set()
+        self.release.wait(timeout=5.0)
+        return settings
+
+
+def test_closing_tells_that_the_phone_is_gone_before_waiting_for_a_blocked_request(
+    rig: Rig,
+):
+    settings = BlockedSettings(rig.services.settings)
+    session = rig.open(settings=settings)
+    rig.handshake(session)
+    session.on_frame(json_frame(example("set_settings")))
+    assert settings.entered.wait(timeout=5.0)
+
+    closing = threading.Thread(target=session.on_close)
+    closing.start()
+    try:
+        closing.join(timeout=0.2)
+        told_while_blocked = (rig.disconnects == [None], closing.is_alive())
+    finally:
+        settings.release.set()
+        closing.join(timeout=5.0)
+
+    assert told_while_blocked == (True, True)
 
 
 def test_switching_back_to_photo_lets_the_shutter_shoot_again(rig: Rig):

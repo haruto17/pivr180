@@ -3,11 +3,14 @@ from io import BytesIO
 from pathlib import Path
 
 import pytest
+from jsonschema import Draft202012Validator
 from PIL import Image
+from referencing import Registry, Resource
 
 from pivr180_device.captures_api import capture_thumbnail, summarize_captures
 from pivr180_device.storage import CaptureNotFoundError, CaptureStorage
 
+AOA_SCHEMA_PATH = Path(__file__).resolve().parents[2] / "schema" / "aoa.schema.json"
 STILL_SIZE = (4056, 3040)
 
 
@@ -34,6 +37,15 @@ def add_capture(
 
 def meta_with_warning(warning: bool) -> dict[str, object]:
     return {"sync": {"timestamp_diff_ns": 250_000, "attempts": 1, "warning": warning}}
+
+
+@pytest.fixture(scope="module")
+def captures_validator() -> Draft202012Validator:
+    schema = json.loads(AOA_SCHEMA_PATH.read_text(encoding="utf-8"))
+    registry = Registry().with_resource(schema["$id"], Resource.from_contents(schema))
+    return Draft202012Validator(
+        {"$ref": f"{schema['$id']}#/$defs/captures"}, registry=registry
+    )
 
 
 @pytest.fixture
@@ -149,3 +161,139 @@ def test_thumbnail_fails_unless_the_capture_has_the_image(
 
     with pytest.raises(error):
         capture_thumbnail(storage, capture_id, side)  # type: ignore[arg-type]
+
+
+VIDEO_FILES = ("left.mjpeg", "right.mjpeg", "timestamps.csv")
+VIDEO_SIZE = (2028, 1520)
+
+
+def video_meta(duration_ns: object = 61_500_000_000) -> dict[str, object]:
+    return {
+        "kind": "video",
+        "recording": {"duration_ns": duration_ns, "stop_reason": "user"},
+        "sync": {"max_diff_ns": 0, "mean_diff_ns": 0, "frames_over_1ms": 0},
+    }
+
+
+def add_video(
+    root: Path,
+    name: str,
+    meta: object = None,
+    files: tuple[str, ...] = VIDEO_FILES,
+) -> Path:
+    directory = root / name
+    directory.mkdir(parents=True)
+    frames = {
+        "left.mjpeg": jpeg(VIDEO_SIZE, "red") + jpeg(VIDEO_SIZE, "blue"),
+        "right.mjpeg": jpeg(VIDEO_SIZE, "blue") + jpeg(VIDEO_SIZE, "red"),
+        "timestamps.csv": b"camera,frame_index,sensor_timestamp_ns\n",
+    }
+    for file in files:
+        (directory / file).write_bytes(frames[file])
+    if meta is not None:
+        (directory / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    return directory
+
+
+def test_lists_a_video_with_its_kind_and_duration(root: Path, storage: CaptureStorage):
+    add_capture(
+        root, "20261107-123456-000", {"kind": "photo", **meta_with_warning(False)}
+    )
+    add_video(root, "20261108-090000-000", video_meta())
+
+    assert summarize_captures(storage) == [
+        {
+            "id": "20261108-090000-000",
+            "kind": "video",
+            "complete": True,
+            "sync_warning": None,
+            "duration_s": 61.5,
+        },
+        {
+            "id": "20261107-123456-000",
+            "kind": "photo",
+            "complete": True,
+            "sync_warning": False,
+        },
+    ]
+
+
+@pytest.mark.parametrize(
+    "files",
+    [("left.mjpeg", "right.mjpeg"), ("left.mjpeg", "timestamps.csv"), ()],
+)
+def test_a_video_missing_a_file_is_incomplete_and_has_no_duration(
+    root: Path, storage: CaptureStorage, files: tuple[str, ...]
+):
+    add_video(root, "20261108-090000-000", video_meta(), files=files)
+
+    [capture] = summarize_captures(storage)
+
+    assert capture["kind"] == "video"
+    assert capture["complete"] is False
+    assert "duration_s" not in capture
+
+
+def test_a_recording_cut_off_before_its_meta_is_an_incomplete_video(
+    root: Path, storage: CaptureStorage
+):
+    add_video(root, "20261108-090000-000")
+
+    [capture] = summarize_captures(storage)
+
+    assert capture == {
+        "id": "20261108-090000-000",
+        "kind": "video",
+        "complete": False,
+        "sync_warning": None,
+    }
+
+
+@pytest.mark.parametrize("duration_ns", [None, "61.5", -1, 1.5, True])
+def test_a_video_whose_duration_cannot_be_read_has_none(
+    root: Path, storage: CaptureStorage, duration_ns: object
+):
+    add_video(root, "20261108-090000-000", video_meta(duration_ns))
+
+    [capture] = summarize_captures(storage)
+
+    assert capture["complete"] is True
+    assert "duration_s" not in capture
+
+
+def test_summaries_conform_to_the_protocol(
+    root: Path, storage: CaptureStorage, captures_validator
+):
+    add_capture(root, "20261107-123456-000", meta_with_warning(True))
+    add_video(root, "20261108-090000-000", video_meta())
+    add_video(root, "20261108-090000-001")
+
+    captures_validator.validate(
+        {"type": "captures", "id": 1, "captures": summarize_captures(storage)}
+    )
+
+
+@pytest.mark.parametrize(("side", "color"), [("left", "red"), ("right", "blue")])
+def test_video_thumbnail_is_the_first_frame_of_the_side(
+    root: Path, storage: CaptureStorage, side: str, color: str
+):
+    add_video(root, "20261108-090000-000", video_meta())
+
+    thumbnail = capture_thumbnail(storage, "20261108-090000-000", side)  # type: ignore[arg-type]
+
+    with Image.open(BytesIO(thumbnail)) as image:
+        assert image.size == (480, 360)
+        red, _, blue = image.getpixel((240, 180))
+    assert (red > blue) == (color == "red")
+
+
+def test_thumbnail_of_a_recording_cut_off_before_its_meta_uses_its_video(
+    root: Path, storage: CaptureStorage
+):
+    add_video(root, "20261108-090000-000")
+
+    thumbnail = capture_thumbnail(storage, "20261108-090000-000", "left")
+
+    with Image.open(BytesIO(thumbnail)) as image:
+        red, _, blue = image.getpixel((240, 180))
+    assert red > blue

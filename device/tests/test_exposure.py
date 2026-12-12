@@ -786,3 +786,60 @@ def test_start_is_rejected_until_a_stopping_preview_thread_has_exited():
         assert preview.running
     finally:
         preview.stop()
+
+
+def test_locked_holds_both_cameras_at_left_values_until_it_ends():
+    sync, left, right = make_sync([make_frame(), make_frame()], [make_frame()])
+
+    with sync.locked() as settings:
+        seen = (settings, left.controls, right.controls, sync.sync_once())
+
+    assert seen == (
+        ExposureSettings(10_000, 1.0, (2.0, 1.5)),
+        LOCKED_CONTROLS,
+        LOCKED_CONTROLS,
+        None,
+    )
+    assert sync.locked_settings is None
+    assert left.controls["AeEnable"] is True
+    assert right.controls["AeEnable"] is False
+
+
+def test_locked_resumes_preview_when_the_block_raises():
+    sync, left, _ = make_sync([make_frame(), make_frame()], [make_frame()])
+
+    with pytest.raises(RuntimeError, match="boom"), sync.locked():
+        raise RuntimeError("boom")
+
+    assert sync.locked_settings is None
+    assert left.controls["AeEnable"] is True
+
+
+def test_locked_raises_and_resumes_preview_when_controls_are_never_applied():
+    sync, left, _ = make_sync(
+        [make_frame(), make_frame(exposure_time_us=20_000)],
+        max_wait_frames=1,
+    )
+
+    with pytest.raises(ExposureNotAppliedError), sync.locked():
+        pytest.fail("must not enter the block")
+
+    assert sync.locked_settings is None
+    assert left.controls["AeEnable"] is True
+
+
+def test_apply_controls_waits_until_the_lock_ends():
+    sync, left, right = make_sync([make_frame(), make_frame()], [make_frame()])
+
+    with sync.locked():
+        applying = threading.Thread(
+            target=sync.apply_controls, args=(Controls(Contrast=1.5), None)
+        )
+        applying.start()
+        applying.join(timeout=0.2)
+        still_applying = applying.is_alive()
+    applying.join(timeout=5)
+
+    assert still_applying
+    assert left.controls["Contrast"] == 1.5
+    assert right.controls["Contrast"] == 1.5

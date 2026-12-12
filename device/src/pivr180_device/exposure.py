@@ -1,7 +1,8 @@
 import logging
 import math
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Self, TypeVar
 
@@ -165,6 +166,17 @@ class ExposureSync:
                 self._wait_until_applied(self._pair.left, settings)
                 self._wait_until_applied(self._pair.right, settings)
                 return capture(settings)
+            finally:
+                self._resume_preview()
+
+    @contextmanager
+    def locked(self) -> Iterator[ExposureSettings]:
+        with self._shutter:
+            settings = self._lock()
+            try:
+                self._wait_until_applied(self._pair.left, settings)
+                self._wait_until_applied(self._pair.right, settings)
+                yield settings
             finally:
                 self._resume_preview()
 

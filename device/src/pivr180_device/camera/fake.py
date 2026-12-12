@@ -1,7 +1,8 @@
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import BinaryIO
 
 from PIL import Image
 
@@ -38,6 +39,12 @@ class FakeCamera:
         self.started = False
         self.started_modes: list[CaptureMode] = []
         self.controls_history: list[Controls] = []
+        self.recording_frames: list[tuple[bytes, int]] = []
+        self.recording_error: BaseException | None = None
+        self.start_recording_error: BaseException | None = None
+        self.recording = False
+        self.recording_controls: list[Controls] = []
+        self.recordings_stopped = 0
 
     @property
     def camera_id(self) -> str:
@@ -78,6 +85,28 @@ class FakeCamera:
             raise RuntimeError(f"camera {self._camera_id} is not started")
         self.previews += 1
         return Image.new("RGB", self.preview_size, self.preview_color)
+
+    def start_recording(
+        self,
+        output: BinaryIO,
+        on_frame: Callable[[int], None],
+        on_error: Callable[[BaseException], None],
+    ) -> None:
+        if not self.started:
+            raise RuntimeError(f"camera {self._camera_id} is not started")
+        if self.start_recording_error is not None:
+            raise self.start_recording_error
+        self.recording = True
+        self.recording_controls.append(self.controls)
+        for jpeg, timestamp_ns in self.recording_frames:
+            output.write(jpeg)
+            on_frame(timestamp_ns)
+        if self.recording_error is not None:
+            on_error(self.recording_error)
+
+    def stop_recording(self) -> None:
+        self.recording = False
+        self.recordings_stopped += 1
 
     def _next_frame(self) -> FakeFrame:
         if not self.started:

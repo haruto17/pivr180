@@ -65,3 +65,11 @@ def test_refuses_to_switch_while_recording(modes: ModeControl, requested: list[N
 
     assert requested == [None, None]
     assert modes.mode == CaptureMode.PHOTO
+
+
+def test_tells_whether_a_recording_is_under_way(modes: ModeControl):
+    before = modes.is_recording
+    with modes.recording():
+        during = modes.is_recording
+
+    assert (before, during, modes.is_recording) == (False, True, False)
