@@ -324,6 +324,89 @@ def test_shoot_accepts_values_rounded_by_the_driver():
     assert sync.shoot(lambda settings: "captured") == "captured"
 
 
+DARK_ROOM_SETTINGS = ExposureSettings(
+    exposure_time_us=33_013,
+    analogue_gain=10.34343433380127,
+    colour_gains=(2.943204164505005, 1.5519605875015259),
+)
+
+
+@pytest.mark.parametrize(
+    "analogue_gain",
+    [10.239999771118164, 1024 / 98],
+    ids=["one-code-lower", "one-code-higher"],
+)
+def test_settings_accept_an_analogue_gain_one_imx477_code_away(analogue_gain: float):
+    metadata = make_metadata(
+        exposure_time_us=32_999,
+        analogue_gain=analogue_gain,
+        colour_gains=DARK_ROOM_SETTINGS.colour_gains,
+    )
+
+    assert DARK_ROOM_SETTINGS.is_applied_to(metadata)
+
+
+@pytest.mark.parametrize(
+    "analogue_gain",
+    [1024 / 101, 1024 / 97],
+    ids=["two-codes-lower", "two-codes-higher"],
+)
+def test_settings_reject_an_analogue_gain_two_imx477_codes_away(analogue_gain: float):
+    metadata = make_metadata(
+        exposure_time_us=33_013,
+        analogue_gain=analogue_gain,
+        colour_gains=DARK_ROOM_SETTINGS.colour_gains,
+    )
+
+    assert not DARK_ROOM_SETTINGS.is_applied_to(metadata)
+
+
+@pytest.mark.parametrize(
+    "exposure_time_us, colour_gains",
+    [
+        (33_013 * 0.98, DARK_ROOM_SETTINGS.colour_gains),
+        (33_013, (2.943204164505005 * 1.02, 1.5519605875015259)),
+        (33_013, (2.943204164505005, 1.5519605875015259 * 0.98)),
+    ],
+    ids=["exposure-time", "red-gain", "blue-gain"],
+)
+def test_settings_keep_a_one_percent_tolerance_besides_analogue_gain(
+    exposure_time_us: float, colour_gains: tuple[float, float]
+):
+    metadata = make_metadata(
+        exposure_time_us=round(exposure_time_us),
+        analogue_gain=10.239999771118164,
+        colour_gains=colour_gains,
+    )
+
+    assert not DARK_ROOM_SETTINGS.is_applied_to(metadata)
+
+
+def test_shoot_accepts_an_analogue_gain_the_driver_truncated_one_code_lower():
+    reported = make_frame(
+        exposure_time_us=32_999,
+        analogue_gain=10.239999771118164,
+        colour_gains=DARK_ROOM_SETTINGS.colour_gains,
+    )
+    sync, _, _ = make_sync(
+        [
+            make_frame(
+                exposure_time_us=33_013,
+                analogue_gain=10.34343433380127,
+                colour_gains=DARK_ROOM_SETTINGS.colour_gains,
+            ),
+            reported,
+            reported,
+            reported,
+        ],
+        [reported, reported, reported],
+        stable_frames=3,
+        max_wait_frames=3,
+    )
+
+    assert sync.shoot(lambda settings: settings) == DARK_ROOM_SETTINGS
+
+
 def test_shoot_raises_and_resumes_preview_when_controls_are_never_applied():
     old = make_frame(exposure_time_us=40_000)
     sync, left, _ = make_sync(
