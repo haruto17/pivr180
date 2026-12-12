@@ -254,8 +254,9 @@ pub fn export_video(
     captures::validate_id(id)?;
     let dir = captures_dir.join(id);
     let meta = read_video_meta(&dir)?;
-    let converter = VideoEquirect::load(corrections_dir, id, meta.width, meta.height, eye_size)?;
+    // Not taken after building the converter: each queued export would hold its own ~64MiB of LUTs and compete for the cores.
     let _guard = EXPORT_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let converter = VideoEquirect::load(corrections_dir, id, meta.width, meta.height, eye_size)?;
     let mut timestamps =
         video_frames::parse_timestamps(&fs::read_to_string(dir.join("timestamps.csv"))?)?;
     let (left_count, right_count) = rayon::join(
