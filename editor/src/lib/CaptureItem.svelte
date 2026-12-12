@@ -75,8 +75,7 @@
   <button type="button" onclick={() => oncorrect?.()} disabled={video}>
     補正
   </button>
-  <!-- Not exported as a photo: export_capture reads left.jpg, which a video does not have; video export is #188. -->
-  <ExportButton {id} disabled={video} />
+  <ExportButton {id} />
 </li>
 
 <style>

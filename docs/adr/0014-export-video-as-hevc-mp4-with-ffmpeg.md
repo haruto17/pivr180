@@ -68,11 +68,13 @@ ffmpeg の引数はおよそ次のとおりとする。細部は実装（#188）
 ```sh
 ffmpeg -hide_banner -loglevel error -y \
   -f rawvideo -pix_fmt rgb24 -s 4096x2048 -r <fps> -i - \
-  -vf scale=out_color_matrix=bt709:out_range=tv -pix_fmt yuv420p \
+  -vf scale=out_color_matrix=bt709:out_range=tv,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv \
+  -pix_fmt yuv420p \
   -c:v hevc_videotoolbox -profile:v main -b:v 50M -tag:v hvc1 \
-  -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv \
   -movflags +faststart -f mp4 <一時ファイル>
 ```
+
+色の情報は、出力の `-colorspace` などではなく、フィルターの `setparams` で付ける。出力の側で指定すると、ffmpeg 9.1 では色域（`color_primaries`）と伝達特性（`color_trc`）が `unknown` のまま MP4 に書かれた（#188）。
 
 ### ファイル名と書き込み
 
