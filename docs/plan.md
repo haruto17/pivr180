@@ -237,3 +237,4 @@ git は空のディレクトリを記録しないため、各ディレクトリ�
 - [0011. AOA でつないだ Android アプリからカメラを操作する](./adr/0011-control-camera-from-android-app-over-aoa.md)
 - [0012. 動画は左右を MJPEG で全フレーム記録し、左右の組み合わせは Mac で行う](./adr/0012-video-capture-method.md)
 - [0013. AtomS3 Lite を廃止し、撮影の操作と状態の確認をアプリだけで行う](./adr/0013-retire-atoms3-lite-and-use-app-only.md)
+- [0014. 動画は editor から ffmpeg を呼び、HEVC の MP4 に書き出す](./adr/0014-export-video-as-hevc-mp4-with-ffmpeg.md)
