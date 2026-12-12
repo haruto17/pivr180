@@ -6,6 +6,9 @@ mod export;
 mod import;
 mod server;
 mod storage;
+// Not used until the video export (#188) calls it.
+#[allow(dead_code)]
+mod video_equirect;
 
 use base64::Engine;
 use captures::Side;
