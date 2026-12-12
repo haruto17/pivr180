@@ -1,7 +1,9 @@
+use crate::video_frames::MjpegFrames;
 use image::codecs::jpeg::JpegEncoder;
-use serde::Deserialize;
+use image::{DynamicImage, ImageFormat, ImageReader};
+use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufWriter, Cursor, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
@@ -32,6 +34,46 @@ impl Side {
     fn image_file(self) -> String {
         format!("{}.jpg", self.name())
     }
+
+    fn source_file(self, kind: CaptureKind) -> String {
+        match kind {
+            CaptureKind::Photo => self.image_file(),
+            CaptureKind::Video => format!("{}.mjpeg", self.name()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CaptureKind {
+    Photo,
+    Video,
+}
+
+impl CaptureKind {
+    fn of(meta: Option<&serde_json::Value>) -> Self {
+        if meta.is_some_and(|meta| meta["kind"] == "video") {
+            CaptureKind::Video
+        } else {
+            CaptureKind::Photo
+        }
+    }
+
+    fn required_files(self) -> &'static [&'static str] {
+        match self {
+            CaptureKind::Photo => &["left.jpg", "right.jpg"],
+            CaptureKind::Video => &["left.mjpeg", "right.mjpeg", "timestamps.csv"],
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureSummary {
+    pub id: String,
+    pub kind: CaptureKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ns: Option<u64>,
 }
 
 fn is_valid_id(id: &str) -> bool {
@@ -52,38 +94,53 @@ pub(crate) fn validate_id(id: &str) -> io::Result<()> {
     }
 }
 
-pub fn is_video_capture(dir: &Path) -> bool {
+fn read_meta(dir: &Path) -> Option<serde_json::Value> {
     fs::read(dir.join("meta.json"))
         .ok()
-        .and_then(|meta| serde_json::from_slice::<serde_json::Value>(&meta).ok())
-        .is_some_and(|meta| meta["kind"] == "video")
+        .and_then(|meta| serde_json::from_slice(&meta).ok())
 }
 
-pub fn list_captures(captures_dir: &Path) -> io::Result<Vec<String>> {
+pub fn is_video_capture(dir: &Path) -> bool {
+    CaptureKind::of(read_meta(dir).as_ref()) == CaptureKind::Video
+}
+
+pub fn list_captures(captures_dir: &Path) -> io::Result<Vec<CaptureSummary>> {
     let entries = match fs::read_dir(captures_dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e),
     };
-    let mut ids = Vec::new();
+    let mut captures = Vec::new();
     for entry in entries {
         let entry = entry?;
         let Ok(id) = entry.file_name().into_string() else {
             continue;
         };
         let dir = entry.path();
-        if is_valid_id(&id)
-            && dir.is_dir()
-            && [Side::Left, Side::Right]
-                .iter()
-                .all(|side| dir.join(side.image_file()).is_file())
-            && !is_video_capture(&dir)
-        {
-            ids.push(id);
+        if !is_valid_id(&id) || !dir.is_dir() {
+            continue;
         }
+        let meta = read_meta(&dir);
+        let kind = CaptureKind::of(meta.as_ref());
+        if !kind
+            .required_files()
+            .iter()
+            .all(|file| dir.join(file).is_file())
+        {
+            continue;
+        }
+        let duration_ns = match (kind, &meta) {
+            (CaptureKind::Video, Some(meta)) => meta["recording"]["duration_ns"].as_u64(),
+            _ => None,
+        };
+        captures.push(CaptureSummary {
+            id,
+            kind,
+            duration_ns,
+        });
     }
-    ids.sort_unstable_by(|a, b| b.cmp(a));
-    Ok(ids)
+    captures.sort_unstable_by(|a, b| b.id.cmp(&a.id));
+    Ok(captures)
 }
 
 pub fn thumbnail(
@@ -119,8 +176,15 @@ pub fn preview(captures_dir: &Path, cache_dir: &Path, id: &str, side: Side) -> i
         id,
         side,
     )?;
-    let (width, height) = image::image_dimensions(captures_dir.join(id).join(side.image_file()))
-        .map_err(io::Error::other)?;
+    let (source, kind) = source_path(captures_dir, id, side)?;
+    let (width, height) = match kind {
+        CaptureKind::Photo => image::image_dimensions(&source),
+        CaptureKind::Video => {
+            ImageReader::with_format(Cursor::new(first_frame(&source)?), ImageFormat::Jpeg)
+                .into_dimensions()
+        }
+    }
+    .map_err(io::Error::other)?;
     Ok(Preview {
         path,
         width,
@@ -148,8 +212,7 @@ fn downscaled(
     id: &str,
     side: Side,
 ) -> io::Result<PathBuf> {
-    validate_id(id)?;
-    let source = captures_dir.join(id).join(side.image_file());
+    let (source, kind) = source_path(captures_dir, id, side)?;
     let source_modified = fs::metadata(&source)?.modified()?;
     let cached = cache_dir.join(id).join(side.image_file());
     match fs::metadata(&cached) {
@@ -159,12 +222,40 @@ fn downscaled(
         Err(e) => return Err(e),
     }
     let _slot = GenerationSlot::acquire();
-    generate(&source, &cached, max_side)?;
+    generate(&source, kind, &cached, max_side)?;
     Ok(cached)
 }
 
-fn generate(source: &Path, cached: &Path, max_side: u32) -> io::Result<()> {
-    let image = image::open(source).map_err(io::Error::other)?;
+fn source_path(captures_dir: &Path, id: &str, side: Side) -> io::Result<(PathBuf, CaptureKind)> {
+    validate_id(id)?;
+    let dir = captures_dir.join(id);
+    let kind = CaptureKind::of(read_meta(&dir).as_ref());
+    Ok((dir.join(side.source_file(kind)), kind))
+}
+
+fn first_frame(mjpeg: &Path) -> io::Result<Vec<u8>> {
+    MjpegFrames::new(File::open(mjpeg)?)
+        .next()
+        .unwrap_or_else(|| {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{}: フレームがありません", mjpeg.display()),
+            ))
+        })
+}
+
+fn decode(source: &Path, kind: CaptureKind) -> io::Result<DynamicImage> {
+    match kind {
+        CaptureKind::Photo => image::open(source),
+        CaptureKind::Video => {
+            image::load_from_memory_with_format(&first_frame(source)?, ImageFormat::Jpeg)
+        }
+    }
+    .map_err(io::Error::other)
+}
+
+fn generate(source: &Path, kind: CaptureKind, cached: &Path, max_side: u32) -> io::Result<()> {
+    let image = decode(source, kind)?;
     let thumbnail = image.thumbnail(max_side, max_side).into_rgb8();
     let dir = cached.parent().expect("cached thumbnail path has a parent");
     fs::create_dir_all(dir)?;
@@ -232,6 +323,42 @@ mod tests {
         write_jpeg(&captures.join(id).join("right.jpg"), 640, 480);
     }
 
+    fn jpeg_bytes(width: u32, height: u32) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        RgbImage::from_pixel(width, height, image::Rgb([50, 100, 200]))
+            .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Jpeg)
+            .unwrap();
+        bytes
+    }
+
+    fn write_mjpeg(path: &Path, frames: &[(u32, u32)]) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let bytes: Vec<u8> = frames
+            .iter()
+            .flat_map(|&(width, height)| jpeg_bytes(width, height))
+            .collect();
+        fs::write(path, bytes).unwrap();
+    }
+
+    fn add_video(captures: &Path, id: &str, meta: &str) {
+        let dir = captures.join(id);
+        write_mjpeg(&dir.join("left.mjpeg"), &[(2028, 1520), (480, 640)]);
+        write_mjpeg(&dir.join("right.mjpeg"), &[(2028, 1520), (480, 640)]);
+        fs::write(
+            dir.join("timestamps.csv"),
+            "camera,frame_index,sensor_timestamp_ns\n",
+        )
+        .unwrap();
+        fs::write(dir.join("meta.json"), meta).unwrap();
+    }
+
+    const VIDEO_META: &str =
+        r#"{"schema_version": 2, "kind": "video", "recording": {"duration_ns": 83400000000}}"#;
+
+    fn ids(captures: Vec<CaptureSummary>) -> Vec<String> {
+        captures.into_iter().map(|capture| capture.id).collect()
+    }
+
     fn dimensions(path: &Path) -> (u32, u32) {
         image::open(path).unwrap().dimensions()
     }
@@ -250,7 +377,7 @@ mod tests {
         let dir = tempdir().unwrap();
         assert_eq!(
             list_captures(&dir.path().join("captures")).unwrap(),
-            Vec::<String>::new()
+            Vec::<CaptureSummary>::new()
         );
     }
 
@@ -262,7 +389,7 @@ mod tests {
         add_capture(&captures, "20260301-120000-500");
         add_capture(&captures, "20260201-100000-000");
         assert_eq!(
-            list_captures(&captures).unwrap(),
+            ids(list_captures(&captures).unwrap()),
             vec![
                 "20260301-120000-500",
                 "20260201-100000-000",
@@ -285,7 +412,7 @@ mod tests {
         fs::write(captures.join("20260104-090000-000"), "not a folder").unwrap();
         add_capture(&captures, ".hidden");
         assert_eq!(
-            list_captures(&captures).unwrap(),
+            ids(list_captures(&captures).unwrap()),
             vec!["20260101-090000-000"]
         );
     }
@@ -307,19 +434,10 @@ mod tests {
     }
 
     #[test]
-    fn listing_skips_video_captures_and_keeps_v1_and_v2_photos() {
+    fn listing_tells_videos_with_their_duration_from_v1_and_v2_photos() {
         let dir = tempdir().unwrap();
         let captures = dir.path().join("captures");
-        let video = captures.join("20260103-090000-000");
-        fs::create_dir_all(&video).unwrap();
-        for file in ["left.mjpeg", "right.mjpeg", "timestamps.csv"] {
-            fs::write(video.join(file), "").unwrap();
-        }
-        fs::write(
-            video.join("meta.json"),
-            r#"{"schema_version": 2, "kind": "video"}"#,
-        )
-        .unwrap();
+        add_video(&captures, "20260103-090000-000", VIDEO_META);
         add_capture(&captures, "20260102-090000-000");
         fs::write(
             captures.join("20260102-090000-000").join("meta.json"),
@@ -335,8 +453,135 @@ mod tests {
 
         assert_eq!(
             list_captures(&captures).unwrap(),
-            vec!["20260102-090000-000", "20260101-090000-000"]
+            vec![
+                CaptureSummary {
+                    id: "20260103-090000-000".into(),
+                    kind: CaptureKind::Video,
+                    duration_ns: Some(83_400_000_000),
+                },
+                CaptureSummary {
+                    id: "20260102-090000-000".into(),
+                    kind: CaptureKind::Photo,
+                    duration_ns: None,
+                },
+                CaptureSummary {
+                    id: "20260101-090000-000".into(),
+                    kind: CaptureKind::Photo,
+                    duration_ns: None,
+                },
+            ]
         );
+    }
+
+    #[test]
+    fn listing_skips_videos_missing_a_file_or_their_meta() {
+        let dir = tempdir().unwrap();
+        let captures = dir.path().join("captures");
+        add_video(&captures, "20260101-090000-000", VIDEO_META);
+        for (id, missing) in [
+            ("20260102-090000-000", "left.mjpeg"),
+            ("20260103-090000-000", "right.mjpeg"),
+            ("20260104-090000-000", "timestamps.csv"),
+            ("20260105-090000-000", "meta.json"),
+        ] {
+            add_video(&captures, id, VIDEO_META);
+            fs::remove_file(captures.join(id).join(missing)).unwrap();
+        }
+        add_video(
+            &captures,
+            "20260106-090000-000",
+            r#"{"schema_version": 2, "ki"#,
+        );
+
+        assert_eq!(
+            ids(list_captures(&captures).unwrap()),
+            vec!["20260101-090000-000"]
+        );
+    }
+
+    #[test]
+    fn video_without_a_duration_is_listed_without_one() {
+        let dir = tempdir().unwrap();
+        let captures = dir.path().join("captures");
+        add_video(&captures, "20260101-090000-000", r#"{"kind": "video"}"#);
+
+        let listed = list_captures(&captures).unwrap();
+
+        assert_eq!(listed[0].kind, CaptureKind::Video);
+        assert_eq!(listed[0].duration_ns, None);
+    }
+
+    #[test]
+    fn capture_summary_is_sent_in_camel_case_without_a_duration_for_photos() {
+        let video = CaptureSummary {
+            id: "20260101-090000-000".into(),
+            kind: CaptureKind::Video,
+            duration_ns: Some(1_500_000_000),
+        };
+        let photo = CaptureSummary {
+            id: "20260101-090000-000".into(),
+            kind: CaptureKind::Photo,
+            duration_ns: None,
+        };
+
+        assert_eq!(
+            serde_json::to_value(video).unwrap(),
+            serde_json::json!({"id": "20260101-090000-000", "kind": "video", "durationNs": 1_500_000_000u64})
+        );
+        assert_eq!(
+            serde_json::to_value(photo).unwrap(),
+            serde_json::json!({"id": "20260101-090000-000", "kind": "photo"})
+        );
+    }
+
+    #[test]
+    fn video_thumbnail_and_preview_come_from_the_first_mjpeg_frame() {
+        let dir = tempdir().unwrap();
+        let captures = dir.path().join("captures");
+        let cache = dir.path().join("cache");
+        let id = "20260101-090000-000";
+        add_video(&captures, id, VIDEO_META);
+
+        let thumbnail = thumbnail(&captures, &cache, id, Side::Right).unwrap();
+        let preview = preview(&captures, &cache, id, Side::Left).unwrap();
+
+        assert_eq!(dimensions(&thumbnail), (320, 240));
+        assert_eq!(dimensions(&preview.path), (1024, 767));
+        assert_eq!((preview.width, preview.height), (2028, 1520));
+    }
+
+    #[test]
+    fn video_thumbnail_is_regenerated_when_the_mjpeg_is_newer_than_cache() {
+        let dir = tempdir().unwrap();
+        let captures = dir.path().join("captures");
+        let cache = dir.path().join("cache");
+        let id = "20260101-090000-000";
+        add_video(&captures, id, VIDEO_META);
+        let cached = thumbnail(&captures, &cache, id, Side::Left).unwrap();
+        let source = captures.join(id).join("left.mjpeg");
+        write_mjpeg(&source, &[(480, 640)]);
+        set_modified(
+            &source,
+            fs::metadata(&cached).unwrap().modified().unwrap() + Duration::from_secs(10),
+        );
+
+        thumbnail(&captures, &cache, id, Side::Left).unwrap();
+
+        assert_eq!(dimensions(&cached), (240, 320));
+    }
+
+    #[test]
+    fn video_thumbnail_of_an_mjpeg_without_frames_is_invalid_data() {
+        let dir = tempdir().unwrap();
+        let captures = dir.path().join("captures");
+        let cache = dir.path().join("cache");
+        let id = "20260101-090000-000";
+        add_video(&captures, id, VIDEO_META);
+        fs::write(captures.join(id).join("left.mjpeg"), "").unwrap();
+
+        let err = thumbnail(&captures, &cache, id, Side::Left).unwrap_err();
+
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]
