@@ -14,7 +14,7 @@ pub const JPEG_QUALITY: u8 = 95;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 // Not run concurrently: each export already uses every core, and holds ~400MB at 2880px per eye.
-static EXPORT_LOCK: Mutex<()> = Mutex::new(());
+pub(crate) static EXPORT_LOCK: Mutex<()> = Mutex::new(());
 
 pub fn export_capture(
     captures_dir: &Path,
@@ -64,14 +64,17 @@ fn to_equirect(circle: &ImageCircle, src: &RgbImage, eye_size: u32) -> io::Resul
         .map_err(io::Error::other)
 }
 
-fn write_jpeg(image: &RgbImage, output: &Path) -> io::Result<()> {
-    let dir = output.parent().expect("export path has a parent");
-    // Not written to `output` directly: a failed export would destroy the previous one.
-    let tmp = dir.join(format!(
+pub(crate) fn temp_path(dir: &Path) -> PathBuf {
+    dir.join(format!(
         ".{}.{}.tmp",
         std::process::id(),
         TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
+    ))
+}
+
+fn write_jpeg(image: &RgbImage, output: &Path) -> io::Result<()> {
+    // Not written to `output` directly: a failed export would destroy the previous one.
+    let tmp = temp_path(output.parent().expect("export path has a parent"));
     let result = File::create(&tmp)
         .and_then(|file| {
             let mut writer = BufWriter::new(file);

@@ -6,11 +6,8 @@ mod export;
 mod import;
 mod server;
 mod storage;
-// Not used until the video export (#188) calls it.
-#[allow(dead_code)]
 mod video_equirect;
-// Not left to warn: the video export (#188) is what will use this module outside tests.
-#[cfg_attr(not(test), allow(dead_code))]
+mod video_export;
 mod video_frames;
 
 use base64::Engine;
@@ -21,7 +18,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use storage::{StoragePaths, StorageSettings};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 fn settings_path(app: &AppHandle) -> Result<PathBuf, String> {
     app.path()
@@ -291,12 +288,40 @@ async fn clear_capture_correction(app: AppHandle, id: String) -> Result<CaptureC
     .map_err(|e| e.to_string())?
 }
 
+#[derive(Clone, serde::Serialize)]
+struct ExportProgress {
+    id: String,
+    done: usize,
+    total: usize,
+}
+
 #[tauri::command]
 async fn export_capture(app: AppHandle, id: String) -> Result<PathBuf, String> {
     let home = app.path().home_dir().map_err(|e| e.to_string())?;
     let path = settings_path(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
         let settings = StorageSettings::load(&path, &home).map_err(|e| e.to_string())?;
+        captures::validate_id(&id).map_err(|e| e.to_string())?;
+        if captures::is_video_capture(&settings.captures_dir().join(&id)) {
+            let ffmpeg = video_export::ffmpeg_path().map_err(|e| e.to_string())?;
+            return video_export::export_video(
+                &settings.captures_dir(),
+                &settings.corrections_dir(),
+                &settings.exports_dir(),
+                &id,
+                &ffmpeg,
+                video_equirect::VIDEO_EYE_SIZE,
+                |done, total| {
+                    let progress = ExportProgress {
+                        id: id.clone(),
+                        done,
+                        total,
+                    };
+                    let _ = app.emit("export-progress", progress);
+                },
+            )
+            .map_err(|e| e.to_string());
+        }
         export::export_capture(
             &settings.captures_dir(),
             &settings.corrections_dir(),
