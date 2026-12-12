@@ -1,6 +1,13 @@
-use std::io;
+use std::io::{self, BufRead, BufReader, Read};
 
 const TIMESTAMPS_HEADER: &str = "camera,frame_index,sensor_timestamp_ns";
+
+const SOI: u8 = 0xD8;
+const EOI: u8 = 0xD9;
+const SOS: u8 = 0xDA;
+const TEM: u8 = 0x01;
+const RST0: u8 = 0xD0;
+const RST7: u8 = 0xD7;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct FrameTimestamps {
@@ -117,9 +124,151 @@ fn nearest_index(sorted_ns: &[u64], target_ns: u64) -> usize {
     }
 }
 
+pub struct MjpegFrames<R> {
+    reader: BufReader<R>,
+    finished: bool,
+}
+
+impl<R: Read> MjpegFrames<R> {
+    pub fn new(reader: R) -> Self {
+        Self {
+            reader: BufReader::new(reader),
+            finished: false,
+        }
+    }
+}
+
+impl<R: Read> Iterator for MjpegFrames<R> {
+    type Item = io::Result<Vec<u8>>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.finished {
+            return None;
+        }
+        match self.reader.fill_buf() {
+            Ok([]) => {
+                self.finished = true;
+                return None;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                self.finished = true;
+                return Some(Err(e));
+            }
+        }
+        let mut frame = Vec::new();
+        match read_jpeg(&mut self.reader, &mut frame) {
+            Ok(()) => Some(Ok(frame)),
+            Err(e) => {
+                self.finished = true;
+                if e.kind() == io::ErrorKind::UnexpectedEof {
+                    None
+                } else {
+                    Some(Err(e))
+                }
+            }
+        }
+    }
+}
+
+fn invalid_mjpeg(reason: &str) -> io::Error {
+    invalid_data(format!("MJPEG が不正です: {reason}"))
+}
+
+// Not a plain search for FF D9: an EXIF thumbnail in APP1 carries its own SOI and EOI.
+fn read_jpeg(reader: &mut impl BufRead, frame: &mut Vec<u8>) -> io::Result<()> {
+    read_into(reader, frame, 2)?;
+    if frame[..] != [0xFF, SOI] {
+        return Err(invalid_mjpeg("フレームが SOI で始まっていません"));
+    }
+    let mut marker = read_marker(reader, frame)?;
+    loop {
+        match marker {
+            EOI => return Ok(()),
+            TEM | RST0..=RST7 => marker = read_marker(reader, frame)?,
+            _ => {
+                let start = frame.len();
+                read_into(reader, frame, 2)?;
+                let length = usize::from(u16::from_be_bytes([frame[start], frame[start + 1]]));
+                if length < 2 {
+                    return Err(invalid_mjpeg("セグメントの長さが不正です"));
+                }
+                read_into(reader, frame, length - 2)?;
+                marker = if marker == SOS {
+                    read_entropy_coded_data(reader, frame)?
+                } else {
+                    read_marker(reader, frame)?
+                };
+            }
+        }
+    }
+}
+
+fn read_into(reader: &mut impl BufRead, frame: &mut Vec<u8>, len: usize) -> io::Result<()> {
+    let read = reader.take(len as u64).read_to_end(frame)?;
+    if read < len {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(())
+}
+
+fn read_byte(reader: &mut impl BufRead, frame: &mut Vec<u8>) -> io::Result<u8> {
+    read_into(reader, frame, 1)?;
+    Ok(frame[frame.len() - 1])
+}
+
+fn read_marker(reader: &mut impl BufRead, frame: &mut Vec<u8>) -> io::Result<u8> {
+    if read_byte(reader, frame)? != 0xFF {
+        return Err(invalid_mjpeg("マーカーがあるべき位置にありません"));
+    }
+    let mut marker = read_byte(reader, frame)?;
+    while marker == 0xFF {
+        marker = read_byte(reader, frame)?;
+    }
+    if marker == 0x00 {
+        return Err(invalid_mjpeg("マーカーがあるべき位置にありません"));
+    }
+    Ok(marker)
+}
+
+fn read_entropy_coded_data(reader: &mut impl BufRead, frame: &mut Vec<u8>) -> io::Result<u8> {
+    loop {
+        let (consumed, found_ff) = {
+            let buf = reader.fill_buf()?;
+            if buf.is_empty() {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            match buf.iter().position(|&b| b == 0xFF) {
+                Some(i) => {
+                    frame.extend_from_slice(&buf[..=i]);
+                    (i + 1, true)
+                }
+                None => {
+                    frame.extend_from_slice(buf);
+                    (buf.len(), false)
+                }
+            }
+        };
+        reader.consume(consumed);
+        if !found_ff {
+            continue;
+        }
+        let mut next = read_byte(reader, frame)?;
+        while next == 0xFF {
+            next = read_byte(reader, frame)?;
+        }
+        match next {
+            0x00 | RST0..=RST7 => {}
+            marker => return Ok(marker),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::codecs::jpeg::JpegEncoder;
+    use image::{Rgb, RgbImage};
 
     fn timestamps(rows: &[&str]) -> String {
         let mut csv = format!("{TIMESTAMPS_HEADER}\n");
@@ -309,6 +458,158 @@ mod tests {
     #[test]
     fn zero_fps_is_invalid_data() {
         let err = pair_frames(&[1000], &[1000], 0).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    fn encode_jpeg(color: Rgb<u8>) -> Vec<u8> {
+        let mut image = RgbImage::from_pixel(64, 48, color);
+        for (x, y, pixel) in image.enumerate_pixels_mut() {
+            if (x / 4 + y / 4) % 2 == 0 {
+                *pixel = Rgb([255, 255, 255]);
+            }
+        }
+        let mut jpeg = Vec::new();
+        JpegEncoder::new_with_quality(&mut jpeg, 90)
+            .encode_image(&image)
+            .unwrap();
+        jpeg
+    }
+
+    fn segment(marker: u8, payload: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0xFF, marker];
+        bytes.extend_from_slice(&u16::try_from(payload.len() + 2).unwrap().to_be_bytes());
+        bytes.extend_from_slice(payload);
+        bytes
+    }
+
+    fn jpeg_with_eoi_like_bytes_inside() -> Vec<u8> {
+        let mut jpeg = vec![0xFF, SOI];
+        jpeg.extend(segment(0xE1, &[b'E', b'x', 0xFF, SOI, 0x00, 0xFF, EOI]));
+        jpeg.extend(segment(0xDB, &[0xFF, EOI, 0x12]));
+        jpeg.extend(segment(SOS, &[0x01, 0x01, 0x00, 0x00, 0x3F, 0x00]));
+        jpeg.extend([
+            0x12, 0xFF, 0x00, 0xD9, 0x34, 0xFF, 0xD0, 0xFF, 0xFF, 0xD7, 0x56,
+        ]);
+        jpeg.extend([0xFF, EOI]);
+        jpeg
+    }
+
+    fn collect_frames(reader: impl Read) -> Vec<Vec<u8>> {
+        MjpegFrames::new(reader)
+            .collect::<io::Result<Vec<_>>>()
+            .unwrap()
+    }
+
+    struct OneByteAtATime<'a>(&'a [u8]);
+
+    impl Read for OneByteAtATime<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let Some((&first, rest)) = self.0.split_first() else {
+                return Ok(0);
+            };
+            buf[0] = first;
+            self.0 = rest;
+            Ok(1)
+        }
+    }
+
+    #[test]
+    fn concatenated_jpegs_are_split_into_the_original_frames() {
+        let frames = [
+            encode_jpeg(Rgb([255, 0, 0])),
+            encode_jpeg(Rgb([0, 255, 0])),
+            encode_jpeg(Rgb([0, 0, 255])),
+        ];
+
+        let split = collect_frames(frames.concat().as_slice());
+
+        assert_eq!(split, frames);
+        for frame in split {
+            image::load_from_memory(&frame).unwrap();
+        }
+    }
+
+    #[test]
+    fn eoi_like_bytes_inside_segments_or_scan_data_do_not_end_the_frame() {
+        let frames = [
+            jpeg_with_eoi_like_bytes_inside(),
+            jpeg_with_eoi_like_bytes_inside(),
+        ];
+
+        assert_eq!(collect_frames(frames.concat().as_slice()), frames);
+    }
+
+    #[test]
+    fn frames_split_alike_when_the_reader_returns_one_byte_at_a_time() {
+        let frames = [
+            jpeg_with_eoi_like_bytes_inside(),
+            encode_jpeg(Rgb([0, 0, 0])),
+        ];
+        let mjpeg = frames.concat();
+
+        assert_eq!(collect_frames(OneByteAtATime(&mjpeg)), frames);
+    }
+
+    #[test]
+    fn first_or_nth_frame_can_be_taken_without_reading_the_rest() {
+        let frames = [
+            encode_jpeg(Rgb([255, 0, 0])),
+            encode_jpeg(Rgb([0, 255, 0])),
+            encode_jpeg(Rgb([0, 0, 255])),
+        ];
+        let mut mjpeg = frames.concat();
+        mjpeg.extend([0x00, 0x00]);
+
+        let first = MjpegFrames::new(mjpeg.as_slice()).next().unwrap().unwrap();
+        let third = MjpegFrames::new(mjpeg.as_slice()).nth(2).unwrap().unwrap();
+
+        assert_eq!(first, frames[0]);
+        assert_eq!(third, frames[2]);
+    }
+
+    #[test]
+    fn empty_mjpeg_has_no_frames() {
+        assert!(MjpegFrames::new(&[][..]).next().is_none());
+    }
+
+    #[test]
+    fn last_frame_cut_by_power_loss_is_dropped_and_earlier_frames_are_kept() {
+        let complete = encode_jpeg(Rgb([255, 0, 0]));
+        let cut = jpeg_with_eoi_like_bytes_inside();
+        for len in 1..cut.len() {
+            let mjpeg = [&complete[..], &cut[..len]].concat();
+
+            assert_eq!(
+                collect_frames(mjpeg.as_slice()),
+                std::slice::from_ref(&complete),
+                "len {len}"
+            );
+        }
+    }
+
+    #[test]
+    fn data_not_starting_with_soi_is_invalid_data_and_ends_the_frames() {
+        let mjpeg = [&[0x00, 0x01][..], &encode_jpeg(Rgb([0, 0, 0]))].concat();
+        let mut frames = MjpegFrames::new(mjpeg.as_slice());
+
+        assert_eq!(
+            frames.next().unwrap().unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert!(frames.next().is_none());
+    }
+
+    #[test]
+    fn bytes_where_a_marker_should_be_are_invalid_data() {
+        let mut jpeg = vec![0xFF, SOI];
+        jpeg.extend(segment(0xDB, &[0x00]));
+        jpeg.extend([0x12, 0x34, 0xFF, EOI]);
+
+        let err = MjpegFrames::new(jpeg.as_slice())
+            .next()
+            .unwrap()
+            .unwrap_err();
+
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 }
