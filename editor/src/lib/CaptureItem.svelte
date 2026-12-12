@@ -71,8 +71,12 @@
       </figure>
     {/each}
   </div>
-  <button type="button" onclick={() => oncorrect?.()}>補正</button>
-  <ExportButton {id} />
+  <!-- Not editable for videos: they reuse the photo correction scaled to the video frame (ADR 0014), and the editor draws circles in photo pixels over the preview. -->
+  <button type="button" onclick={() => oncorrect?.()} disabled={video}>
+    補正
+  </button>
+  <!-- Not exported as a photo: export_capture reads left.jpg, which a video does not have; video export is #188. -->
+  <ExportButton {id} disabled={video} />
 </li>
 
 <style>

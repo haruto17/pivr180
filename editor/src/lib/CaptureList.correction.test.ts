@@ -103,6 +103,15 @@ describe("CaptureList.svelte correction", () => {
     ).toHaveLength(2);
   });
 
+  it("does not open the correction editor for a video", async () => {
+    const videoButton = buttons("補正")[2];
+    expect(videoButton.disabled).toBe(true);
+
+    await click(videoButton);
+
+    expect(heading()).toBeUndefined();
+  });
+
   it("switches the editor to another capture and closes it", async () => {
     await click(buttons("補正")[1]);
     await click(buttons("補正")[0]);

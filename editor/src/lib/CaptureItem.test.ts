@@ -30,14 +30,15 @@ describe("CaptureItem.svelte", () => {
     expect(body).toMatch(/<button type="button"[^>]*>書き出し<\/button>/);
   });
 
-  it("labels a photo as a photo", () => {
+  it("labels a photo as a photo with correction and export available", () => {
     const { body } = render(CaptureItem, {
       props: { id: "20260101-090000-000", kind: "photo" },
     });
     expect(body).toMatch(/<p>写真<\/p>/);
+    expect(body).not.toContain("disabled");
   });
 
-  it("labels a video with its recording time", () => {
+  it("labels a video with its recording time and disables correction and export", () => {
     const { body } = render(CaptureItem, {
       props: {
         id: "20260101-090000-000",
@@ -46,6 +47,8 @@ describe("CaptureItem.svelte", () => {
       },
     });
     expect(body).toMatch(/<p>動画 1:23<\/p>/);
+    expect(body).toMatch(/<button[^>]*disabled[^>]*>補正<\/button>/);
+    expect(body).toMatch(/<button[^>]*disabled[^>]*>書き出し<\/button>/);
   });
 
   it("labels a video without a recording time as a video", () => {
