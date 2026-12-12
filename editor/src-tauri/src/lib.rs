@@ -9,6 +9,9 @@ mod storage;
 // Not used until the video export (#188) calls it.
 #[allow(dead_code)]
 mod video_equirect;
+// Not left to warn: the video export (#188) is what will use this module outside tests.
+#[cfg_attr(not(test), allow(dead_code))]
+mod video_frames;
 
 use base64::Engine;
 use captures::Side;
