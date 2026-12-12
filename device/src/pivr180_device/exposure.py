@@ -15,6 +15,13 @@ T = TypeVar("T")
 # Not exact equality: the driver rounds ExposureTime to whole sensor lines and
 # gains to register steps, so reported values can differ slightly from requests.
 APPLIED_REL_TOL = 0.01
+# Not APPLIED_REL_TOL alone for AnalogueGain: IMX477 gain is 1024 / (1024 - code)
+# and libcamera truncates the code, so a fed-back gain can land one code lower,
+# which above a gain of about 10 is further off than APPLIED_REL_TOL.
+IMX477_GAIN_CODE_SCALE = 1024
+# Not exactly one code: reported gains are float32, so one code step can come out
+# slightly above 1.
+APPLIED_GAIN_CODE_STEPS = 1 + 1e-3
 # Not checked from the first frame: frames already exposing or queued when
 # set_controls is called keep the old settings, and libcamera's delayed controls
 # apply ExposureTime/AnalogueGain to the sensor only a couple of frames later.
@@ -68,16 +75,27 @@ class ExposureSettings:
         )
 
     def is_applied_to(self, metadata: FrameMetadata) -> bool:
-        expected = (self.exposure_time_us, self.analogue_gain, *self.colour_gains)
-        actual = (
-            metadata.exposure_time_us,
-            metadata.analogue_gain,
-            *metadata.colour_gains,
+        expected = (self.exposure_time_us, *self.colour_gains)
+        actual = (metadata.exposure_time_us, *metadata.colour_gains)
+        return (
+            len(actual) == len(expected)
+            and all(
+                math.isclose(a, e, rel_tol=APPLIED_REL_TOL)
+                for a, e in zip(actual, expected, strict=True)
+            )
+            and _is_gain_applied(metadata.analogue_gain, self.analogue_gain)
         )
-        return len(actual) == len(expected) and all(
-            math.isclose(a, e, rel_tol=APPLIED_REL_TOL)
-            for a, e in zip(actual, expected, strict=True)
-        )
+
+
+def _is_gain_applied(actual: float, expected: float) -> bool:
+    if math.isclose(actual, expected, rel_tol=APPLIED_REL_TOL):
+        return True
+    if not (math.isfinite(actual) and actual > 0):
+        return False
+    code_steps = abs(
+        IMX477_GAIN_CODE_SCALE / actual - IMX477_GAIN_CODE_SCALE / expected
+    )
+    return code_steps <= APPLIED_GAIN_CODE_STEPS
 
 
 @dataclass(frozen=True)
