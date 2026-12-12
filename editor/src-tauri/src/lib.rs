@@ -57,7 +57,7 @@ async fn set_storage_settings(app: AppHandle, root: PathBuf) -> Result<StoragePa
 }
 
 #[tauri::command]
-async fn list_captures(app: AppHandle) -> Result<Vec<String>, String> {
+async fn list_captures(app: AppHandle) -> Result<Vec<captures::CaptureSummary>, String> {
     let home = app.path().home_dir().map_err(|e| e.to_string())?;
     let path = settings_path(&app)?;
     tauri::async_runtime::spawn_blocking(move || {

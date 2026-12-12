@@ -29,6 +29,20 @@ afterEach(() => {
 });
 
 describe("ExportButton.svelte", () => {
+  it("does not export while disabled", () => {
+    unmount(button);
+    button = mount(ExportButton, {
+      target: document.body,
+      props: { id: ID, disabled: true },
+    });
+
+    exportButton().click();
+    flushSync();
+
+    expect(exportButton().disabled).toBe(true);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   it("exports the capture and shows the written path", async () => {
     vi.mocked(invoke).mockResolvedValue(OUTPUT);
 

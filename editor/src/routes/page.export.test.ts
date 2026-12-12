@@ -52,7 +52,7 @@ beforeEach(async () => {
       case "set_export_eye_size":
         return setEyeSize((args as { size: number }).size);
       case "list_captures":
-        return [ID];
+        return [{ id: ID, kind: "photo" }];
       case "capture_thumbnail":
         return "data:image/jpeg;base64,";
       case "export_capture":
