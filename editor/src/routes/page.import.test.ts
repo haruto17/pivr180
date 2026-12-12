@@ -59,7 +59,7 @@ beforeEach(async () => {
         deleteAfterImport = (args as { enabled: boolean }).enabled;
         return deleteAfterImport;
       case "list_captures":
-        return [...captures];
+        return captures.map((id) => ({ id, kind: "photo" }));
       case "capture_thumbnail":
         return "data:image/jpeg;base64,";
       case "import_captures":

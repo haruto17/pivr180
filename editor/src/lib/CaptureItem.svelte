@@ -1,8 +1,26 @@
 <script lang="ts">
-  import { getCaptureThumbnail, type Side } from "$lib/captures";
+  import {
+    formatDuration,
+    getCaptureThumbnail,
+    type CaptureSummary,
+    type Side,
+  } from "$lib/captures";
   import ExportButton from "$lib/ExportButton.svelte";
 
-  let { id, oncorrect }: { id: string; oncorrect?: () => void } = $props();
+  let {
+    id,
+    kind,
+    durationNs,
+    oncorrect,
+  }: CaptureSummary & { oncorrect?: () => void } = $props();
+  const video = $derived(kind === "video");
+  const kindLabel = $derived(
+    !video
+      ? "写真"
+      : durationNs === undefined
+        ? "動画"
+        : `動画 ${formatDuration(durationNs)}`,
+  );
 
   const sides: { side: Side; label: string }[] = [
     { side: "left", label: "左" },
@@ -38,6 +56,7 @@
 
 <li {@attach loadWhenVisible}>
   <h3>{id}</h3>
+  <p>{kindLabel}</p>
   <div class="pair">
     {#each sides as { side, label } (side)}
       <figure>

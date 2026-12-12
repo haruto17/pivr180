@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  formatDuration,
   getCapturePreview,
   getCaptureThumbnail,
   listCaptures,
@@ -13,11 +14,24 @@ describe("captures", () => {
     vi.mocked(invoke).mockReset();
   });
 
-  it("lists the capture ids from the backend", async () => {
-    const ids = ["20260301-120000-500", "20260101-090000-000"];
-    vi.mocked(invoke).mockResolvedValue(ids);
-    await expect(listCaptures()).resolves.toEqual(ids);
+  it("lists the captures with their kind and video duration from the backend", async () => {
+    const captures = [
+      { id: "20260301-120000-500", kind: "video", durationNs: 83_400_000_000 },
+      { id: "20260101-090000-000", kind: "photo" },
+    ];
+    vi.mocked(invoke).mockResolvedValue(captures);
+    await expect(listCaptures()).resolves.toEqual(captures);
     expect(invoke).toHaveBeenCalledWith("list_captures");
+  });
+
+  it.each([
+    [0, "0:00"],
+    [59_600_000_000, "0:59"],
+    [83_400_000_000, "1:23"],
+    [600_000_000_000, "10:00"],
+    [3_605_000_000_000, "1:00:05"],
+  ])("formats %i ns of recording as %s", (durationNs, text) => {
+    expect(formatDuration(durationNs)).toBe(text);
   });
 
   it("requests the thumbnail of one side of a capture", async () => {

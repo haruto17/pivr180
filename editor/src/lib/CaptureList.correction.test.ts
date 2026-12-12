@@ -9,6 +9,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 const OLD_ID = "20260101-090000-000";
 const NEW_ID = "20260102-090000-000";
+const VIDEO_ID = "20260103-090000-000";
 const circle = {
   center_x_px: 2028,
   center_y_px: 1520,
@@ -46,7 +47,11 @@ beforeEach(async () => {
   vi.mocked(invoke).mockImplementation(async (cmd: string) => {
     switch (cmd) {
       case "list_captures":
-        return [NEW_ID, OLD_ID];
+        return [
+          { id: NEW_ID, kind: "photo" },
+          { id: OLD_ID, kind: "photo" },
+          { id: VIDEO_ID, kind: "video", durationNs: 1_000_000_000 },
+        ];
       case "capture_thumbnail":
         return "data:image/jpeg;base64,";
       case "get_capture_correction":

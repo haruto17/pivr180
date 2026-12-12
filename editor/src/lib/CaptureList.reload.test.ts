@@ -22,7 +22,7 @@ beforeEach(async () => {
   vi.mocked(invoke).mockImplementation(async (cmd: string) => {
     switch (cmd) {
       case "list_captures":
-        return [ID];
+        return [{ id: ID, kind: "photo" }];
       case "capture_thumbnail":
         return thumbnail();
     }

@@ -1,13 +1,13 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { listCaptures } from "$lib/captures";
+  import { listCaptures, type CaptureSummary } from "$lib/captures";
   import CaptureItem from "$lib/CaptureItem.svelte";
   import CorrectionEditor from "$lib/CorrectionEditor.svelte";
 
   let { capturesDir, reloadKey }: { capturesDir?: string; reloadKey?: number } =
     $props();
 
-  let ids = $state<string[]>();
+  let captures = $state<CaptureSummary[]>();
   let error = $state("");
   let loading = $state(false);
   let generation = $state(0);
@@ -22,12 +22,12 @@
     try {
       const result = await listCaptures();
       if (request === latestRequest) {
-        ids = result;
+        captures = result;
         generation++;
       }
     } catch (e) {
       if (request === latestRequest) {
-        ids = undefined;
+        captures = undefined;
         error = String(e);
       }
     } finally {
@@ -61,13 +61,13 @@
   {/if}
   {#if error}
     <p role="alert">{error}</p>
-  {:else if ids?.length === 0}
+  {:else if captures?.length === 0}
     <p>撮影がありません</p>
-  {:else if ids}
+  {:else if captures}
     <ul>
       {#key generation}
-        {#each ids as id (id)}
-          <CaptureItem {id} oncorrect={() => (editing = id)} />
+        {#each captures as capture (capture.id)}
+          <CaptureItem {...capture} oncorrect={() => (editing = capture.id)} />
         {/each}
       {/key}
     </ul>
