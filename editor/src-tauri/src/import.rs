@@ -11,6 +11,7 @@ static IMPORT_LOCK: Mutex<()> = Mutex::new(());
 pub const REMOTE_CAPTURES_DIR: &str = "/data/captures/";
 
 const CAPTURE_FILES: [&str; 3] = ["left.jpg", "right.jpg", "meta.json"];
+const VIDEO_FILES: [&str; 4] = ["left.mjpeg", "right.mjpeg", "timestamps.csv", "meta.json"];
 const META_FILE: &str = "meta.json";
 pub const REMOVE_BATCH_SIZE: usize = 100;
 
@@ -42,14 +43,11 @@ pub fn rsync_args(source: &str, dest: &Path) -> Vec<OsString> {
     // No --delete: captures already removed from the Pi must stay on the Mac.
     // No --remove-source-files: it removes each transferred file, so a capture still being written on the Pi could lose its files; removal is done per verified capture instead.
     // Not --itemize-changes: each line would carry a change-code prefix to strip, while --out-format=%n prints bare paths on both openrsync and GNU rsync.
-    // Not excluding whole video folders: rsync cannot pick folders by the kind in meta.json, so only the video files are left out and their meta.json still arrives.
     vec![
         "-a".into(),
         "-e".into(),
         "ssh -o BatchMode=yes -o ConnectTimeout=10".into(),
         "--out-format=%n".into(),
-        "--exclude=*.mjpeg".into(),
-        "--exclude=timestamps.csv".into(),
         source.into(),
         dest,
     ]
@@ -82,9 +80,13 @@ pub fn removable_captures(imported: &[String], changed: &[String], dest: &Path) 
         .iter()
         .filter(|name| is_capture_id(name) && !changed.contains(name))
         .filter(|name| {
-            CAPTURE_FILES
-                .iter()
-                .all(|file| dest.join(name).join(file).is_file())
+            let dir = dest.join(name);
+            let files: &[&str] = if is_video_capture(&dir) {
+                &VIDEO_FILES
+            } else {
+                &CAPTURE_FILES
+            };
+            files.iter().all(|file| dir.join(file).is_file())
         })
         .filter(|name| {
             fs::read(dest.join(name).join(META_FILE)).is_ok_and(|meta| is_complete_meta(&meta))
@@ -143,10 +145,7 @@ fn run_import(
     dest: &Path,
     delete_after_import: bool,
 ) -> Result<ImportResult, String> {
-    let imported = run_rsync(source, dest)?
-        .into_iter()
-        .filter(|name| !is_video_capture(&dest.join(name)))
-        .collect();
+    let imported = run_rsync(source, dest)?;
     let mut result = ImportResult {
         imported,
         removed: Vec::new(),
@@ -265,8 +264,6 @@ mod tests {
                 "-e",
                 "ssh -o BatchMode=yes -o ConnectTimeout=10",
                 "--out-format=%n",
-                "--exclude=*.mjpeg",
-                "--exclude=timestamps.csv",
                 "pivr180.local:/data/captures/",
                 "/Users/me/Pictures/pivr180/captures/",
             ]
@@ -381,12 +378,16 @@ mod tests {
             fs::write(capture.join(file), name).unwrap();
         }
         if meta {
-            fs::write(
-                capture.join(META_FILE),
-                "{\n  \"schema_version\": 2,\n  \"kind\": \"video\"\n}\n",
-            )
-            .unwrap();
+            write_video_meta(&capture);
         }
+    }
+
+    fn write_video_meta(capture: &Path) {
+        fs::write(
+            capture.join(META_FILE),
+            "{\n  \"schema_version\": 2,\n  \"kind\": \"video\"\n}\n",
+        )
+        .unwrap();
     }
 
     fn names(names: &[&str]) -> Vec<String> {
@@ -593,7 +594,7 @@ mod tests {
     }
 
     #[test]
-    fn import_skips_video_captures_and_never_removes_them_from_source() {
+    fn import_brings_video_files_and_removes_only_videos_whose_recording_has_stopped() {
         let dir = tempdir().unwrap();
         let source = dir.path().join("pi").join("captures");
         let dest = dir.path().join("library").join("captures");
@@ -610,18 +611,91 @@ mod tests {
         assert_eq!(
             result,
             ImportResult {
-                imported: names(&["20260101-000000-001"]),
-                removed: names(&["20260101-000000-001"]),
+                imported: names(&[
+                    "20260101-000000-001",
+                    "20260101-000000-002",
+                    "20260101-000000-003",
+                ]),
+                removed: names(&["20260101-000000-001", "20260101-000000-002"]),
                 remove_error: None,
             }
         );
         for video in ["20260101-000000-002", "20260101-000000-003"] {
             for file in ["left.mjpeg", "right.mjpeg", "timestamps.csv"] {
-                assert!(source.join(video).join(file).is_file(), "{video}/{file}");
-                assert!(!dest.join(video).join(file).exists(), "{video}/{file}");
+                assert_eq!(
+                    fs::read_to_string(dest.join(video).join(file)).unwrap(),
+                    video,
+                    "{video}/{file}"
+                );
             }
         }
-        assert!(source.join("20260101-000000-002").join(META_FILE).is_file());
+        assert!(dest.join("20260101-000000-002").join(META_FILE).is_file());
+        assert!(!source.join("20260101-000000-002").exists());
+        for file in ["left.mjpeg", "right.mjpeg", "timestamps.csv"] {
+            assert!(source.join("20260101-000000-003").join(file).is_file());
+        }
+    }
+
+    #[test]
+    fn video_recorded_during_an_earlier_import_is_imported_whole_and_removed_after_it_stops() {
+        let dir = tempdir().unwrap();
+        let source = dir.path().join("pi").join("captures");
+        let dest = dir.path().join("library").join("captures");
+        let id = "20260101-000000-001";
+        write_video(&source, id, false);
+        run_import(source.to_str().unwrap(), &dest, true).unwrap();
+        fs::write(
+            source.join(id).join("left.mjpeg"),
+            "frames appended until the recording stopped",
+        )
+        .unwrap();
+        write_video_meta(&source.join(id));
+
+        let result = run_import(source.to_str().unwrap(), &dest, true).unwrap();
+
+        assert_eq!(result.removed, names(&[id]));
+        assert_eq!(
+            fs::read_to_string(dest.join(id).join("left.mjpeg")).unwrap(),
+            "frames appended until the recording stopped"
+        );
+        assert!(!source.join(id).exists());
+    }
+
+    #[test]
+    fn removable_videos_need_both_mjpeg_files_timestamps_and_a_complete_meta() {
+        let dir = tempdir().unwrap();
+        let complete = "20260101-000000-001";
+        write_video(dir.path(), complete, true);
+        for (name, missing) in [
+            ("20260101-000000-002", "left.mjpeg"),
+            ("20260101-000000-003", "right.mjpeg"),
+            ("20260101-000000-004", "timestamps.csv"),
+        ] {
+            write_video(dir.path(), name, true);
+            fs::remove_file(dir.path().join(name).join(missing)).unwrap();
+        }
+        write_video(dir.path(), "20260101-000000-005", false);
+        write_video(dir.path(), "20260101-000000-006", false);
+        fs::write(
+            dir.path().join("20260101-000000-006").join(META_FILE),
+            "{\n  \"schema_version\": 2,\n  \"kind\": \"video\"\n}",
+        )
+        .unwrap();
+
+        let removable = removable_captures(
+            &names(&[
+                complete,
+                "20260101-000000-002",
+                "20260101-000000-003",
+                "20260101-000000-004",
+                "20260101-000000-005",
+                "20260101-000000-006",
+            ]),
+            &[],
+            dir.path(),
+        );
+
+        assert_eq!(removable, names(&[complete]));
     }
 
     #[test]
